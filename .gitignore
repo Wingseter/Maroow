@@ -7,3 +7,4 @@ build-platform-release/
 build-msvc/
 .DS_Store
 .serena/memories/
+/build-*/
