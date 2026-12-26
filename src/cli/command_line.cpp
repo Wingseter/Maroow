@@ -1,6 +1,8 @@
 #include "command_line.hpp"
 
 #include <cstddef>
+#include <iostream>
+#include <iterator>
 #include <system_error>
 #include <utility>
 
@@ -67,10 +69,16 @@ bool parse_command_line(
                 *error_out = "--args is given twice.";
                 return false;
             }
-            const json::LoadResult parsed =
-                next != nullptr ? json::parse_document(*next) : json::LoadResult{};
+            json::LoadResult parsed;
+            if (next != nullptr && *next == "-") {
+                // Arguments of any size fit through stdin.
+                parsed = json::parse_document(
+                    std::string(std::istreambuf_iterator<char>(std::cin), {}));
+            } else if (next != nullptr) {
+                parsed = json::parse_document(*next);
+            }
             if (!parsed || !parsed.document->root.is_object()) {
-                *error_out = "--args needs a JSON object" +
+                *error_out = "--args needs a JSON object, or - to read one from stdin" +
                     (parsed.error.has_value() ? ": " + parsed.error->message : std::string()) +
                     ".";
                 return false;

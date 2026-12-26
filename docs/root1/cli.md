@@ -62,12 +62,13 @@ $ marrow render hero/player_idle.marrow animation=idle size=256 sheet=true out=a
   when it is not JSON: `bone=spine`, `time=0.25`, `attachment=null`. Quote brackets
   for the shell: `'slots=["a","b"]'`.
 - `--args '{"bone":"12"}'` gives all arguments as one object, for text that is also
-  JSON.
+  JSON. `--args -` reads that object from stdin, for arguments too large for a command
+  line.
 - `run` reads its file, or stdin for `-`: an array of up to 2000
   `{"op":…,"args":{…}}`, or `{"commands":[…],"label":"…"}`. The label names the undo step
   in the editor, so say there what the edit is for.
 - `--dry-run` applies an edit in memory, reports what would change and writes
-  nothing. It is an option, never an argument, also where a schema lists `dry_run`.
+  nothing. It is an option, never an argument: no schema lists `dry_run`.
 
 ## Results
 
@@ -216,6 +217,52 @@ must go: then send the opposite edit.
 - A Spine rig converted before 2026-12-25 has to be converted again, and a PSD bundle
   imported before then has to be imported again as a new one; until then its art is drawn
   wrongly.
+
+## As an MCP server
+
+`marrow mcp [<project.marrow>]` serves the command to an MCP client, such as Claude Code,
+over stdin and stdout. Nothing else has to be installed, and the editor does not have to
+run. In Claude Code:
+
+```sh
+claude mcp add --transport stdio marrow -- /path/to/Maroow/build/marrow mcp /work/hero/player_idle.marrow
+```
+
+In the configuration file of another client:
+
+```json
+{
+  "mcpServers": {
+    "marrow": {
+      "command": "/path/to/Maroow/build/marrow",
+      "args": ["mcp", "/work/hero/player_idle.marrow"]
+    }
+  }
+}
+```
+
+The tools work on the project named there unless a call names another as `project`. Leave
+it out, and every call has to name one.
+
+| Tool | Runs | Arguments |
+| --- | --- | --- |
+| `marrow_help` | `marrow help` | `operation` |
+| `marrow_read` | An operation that changes nothing | `op`, `args`, `project`, `lock_wait` |
+| `marrow_edit` | An operation that changes the project; `undo` is one, and `batch` is `marrow run` | The same, and `dry_run` |
+| `marrow_render` | `marrow render` | Those of `render`, and `attach`, `project`, `lock_wait` |
+
+- Every call runs one command and returns the JSON it printed, so this page holds for the
+  tools too. `args` holds the `key=value` arguments, `dry_run` is `--dry-run`, and
+  `lock_wait` is `--lock-wait`.
+- `marrow_render` returns the pictures as well, as many as fit into 700 kB together; four
+  poses of 512 pixels usually do. With `sheet` only the sheet follows, and with
+  `attach` set to `false` no picture.
+- A relative path, be it `project`, `out` of `marrow_render` or one in `args`, starts from
+  the directory the server was started in. The client chooses that one, so absolute paths are
+  safer.
+- Calls run side by side: wait for the answer to an edit before you read what it did. A
+  call that the client cancels is stopped, and so are all of them when the client closes
+  the connection.
 
 ## Imports
 

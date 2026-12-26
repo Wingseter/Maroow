@@ -35,10 +35,11 @@ struct AgentOperationDescriptor {
     bool has_handler{false};
 };
 
-/** What an operation does and the JSON Schema of its `args`, as the MCP server states them. */
+/** What an operation does and the JSON Schema of its `args`. */
 struct AgentOperationDoc {
     std::string_view name;
     std::string_view description;
+    /// As written in agent_operation_schemas.cpp, where shared schemas are only named.
     std::string_view args_schema_json;
 };
 
@@ -102,6 +103,11 @@ AgentDispatchResult apply_agent_review(
 std::size_t agent_operation_descriptor_count() noexcept;
 /** Returns the documentation of one registered operation, or null for any other name. */
 const AgentOperationDoc* find_agent_operation_doc(std::string_view name) noexcept;
+/**
+ * @brief The JSON Schema of an operation's `args`, with every shared schema written out.
+ * @return Null when the row is not JSON or names a shared schema that does not exist.
+ */
+runtime::json::Value agent_operation_args_schema(const AgentOperationDoc& doc);
 /** Validates unique names, non-null handlers and that documentation and operations match. */
 bool validate_agent_operation_registry(std::string* error_out = nullptr);
 

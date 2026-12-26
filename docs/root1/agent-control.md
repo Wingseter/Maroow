@@ -4,6 +4,10 @@
 
 Maroow Agent Control allows AI agents to interact with the Maroow 2D animation editor via the Model Context Protocol (MCP). This enables automated rigging, animation, and project management using natural language.
 
+There are two MCP servers. `marrow mcp` needs no Python and no running editor; it is described in
+[cli.md](cli.md#as-an-mcp-server). This page is about the older one in `tools/mcp`, which drives a
+running editor over its socket, and about that socket.
+
 ## Security & Safety
 
 - **Local Only**: The agent socket binds to `127.0.0.1` only.

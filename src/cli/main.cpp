@@ -25,6 +25,7 @@
 #include "marrow/editor/project.hpp"
 #include "marrow/editor/session.hpp"
 #include "marrow/runtime/json.hpp"
+#include "mcp.hpp"
 #include "render.hpp"
 #include "undo_store.hpp"
 
@@ -641,6 +642,9 @@ ExitCode run(const std::vector<std::string>& arguments) {
     const std::string& command = arguments.front();
     if (command == "help") {
         return help(arguments);
+    }
+    if (command == "mcp") {
+        return static_cast<ExitCode>(marrow::cli::run_mcp_server(arguments));
     }
     if (!marrow::cli::command_help(command).has_value()) {
         return unknown_operation(command);

@@ -250,6 +250,8 @@ editor settings.
 ## Agent and MCP
 
 - `marrow` command, including drawing without a window and the read, edit, save and compare sequence: `python3 tools/tests/test_marrow_cli.py build/marrow` (standard library only); also registered as CTest `marrow.cli`. Where the process gets no GPU it prints `SKIP render: …` and still checks the rest. Usage: `docs/root1/cli.md`.
+- `marrow mcp`, the command as an MCP server, in hand-written JSON-RPC lines: `python3 tools/tests/test_marrow_mcp.py build/marrow` (standard library only); also registered as CTest `marrow.mcp`. Its `ProcessTests`, about calls that wait, fail or are given up, are skipped on Windows.
+- `marrow mcp` through the client of the official MCP SDK, by hand and in a virtual environment outside of the repository: `<venv>/bin/python tools/mcp/check_with_sdk.py build/marrow`, once with `pip install mcp` and once with `pip install 'mcp<2'`, whose client speaks only the older revisions of the protocol. When the specification has a new revision, a failure with the newest SDK is the sign that `src/cli/mcp.cpp` has to learn it.
 - `marrow` and the editor on one project at the same time, without a window, a GPU or a network. The two Python files skip their tests on Windows:
   - The locks and the folder the two talk through: `./build/marrow_project_live_tests`; also registered as CTest `marrow.project_live`.
   - Reads, edits, saves and `undo` of the command in an open editor, and what the person sees of them: `python3 tools/tests/test_marrow_live.py build/marrow build/marrow_live_host`; also registered as CTest `marrow.live`. `marrow_live_host` is the editor without its window and is built with the tests. One class or test runs when its name follows, such as `LiveCommandTests`.

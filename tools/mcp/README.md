@@ -2,6 +2,9 @@
 
 This is a Model Context Protocol (MCP) server that allows AI agents (like Claude) to control the Maroow 2D animation editor.
 
+It needs a running editor. `marrow mcp`, the newer server, does not, and it needs no Python either:
+see "As an MCP server" in `docs/root1/cli.md`. `check_with_sdk.py` in this directory checks that one.
+
 ## Features
 
 - **Read-only Inspection**: List bones, animations, and describe the scene.

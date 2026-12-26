@@ -1168,9 +1168,17 @@ bool validate_agent_operation_registry(std::string* error_out) {
             }
             return false;
         }
-        if (find_agent_operation_doc(spec.name) == nullptr) {
+        const AgentOperationDoc* doc = find_agent_operation_doc(spec.name);
+        if (doc == nullptr) {
             if (error_out != nullptr) {
                 *error_out = "Agent operation has no schema: " + std::string(spec.name);
+            }
+            return false;
+        }
+        if (!agent_operation_args_schema(*doc).is_object()) {
+            if (error_out != nullptr) {
+                *error_out = "The schema of " + std::string(spec.name) +
+                    " is not a JSON object, or names a shared schema that does not exist.";
             }
             return false;
         }
