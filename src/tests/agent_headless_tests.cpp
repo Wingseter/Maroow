@@ -337,7 +337,7 @@ void bones_describe(TestSuite& suite) {
     suite.expect_equal(
         by_name["ik_lower"],
         R"({"name":"ik_lower","parent":"ik_upper","rotation":0,)"
-        R"("world":{"rotation":55.773,"x":-91.982,"y":156.541},"x":70,"y":0})");
+        R"("world":{"rotation":55.752,"x":-91.976,"y":156.514},"x":70,"y":0})");
     suite.expect(
         !agent.session().dirty() && agent.session().preview_state().animation_name == "idle",
         "describing the setup pose does not show it");

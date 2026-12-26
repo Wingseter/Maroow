@@ -562,6 +562,7 @@ add_executable(marrow
     src/cli/argument_check.cpp
     src/cli/command_line.cpp
     src/cli/commands.cpp
+    src/cli/mcp.cpp
     src/cli/render.cpp
     src/cli/undo_store.cpp
 )
@@ -1332,6 +1333,15 @@ if(BUILD_TESTING)
     )
 
     add_test(
+        NAME marrow.spine_import
+        COMMAND marrow_spine_import_smoke
+    )
+    set_tests_properties(marrow.spine_import PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        LABELS "runtime;integration;noninteractive"
+    )
+
+    add_test(
         NAME marrow.mesh_weight_model
         COMMAND marrow_mesh_weight_model_tests
     )
@@ -1460,8 +1470,8 @@ if(BUILD_TESTING)
         LABELS "editor;agent;smoke;noninteractive"
     )
 
-    # Exercise the Python side of the same agent boundary without the MCP SDK
-    # or a live editor. A missing interpreter must not silently skip this gate.
+    # The tests in tools/tests need Python and nothing but its standard library. A missing
+    # interpreter must not silently skip them.
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 
     add_executable(marrow_project_subsystem_tests
@@ -1497,27 +1507,6 @@ if(BUILD_TESTING)
         LABELS "editor;shell;guardrail;unit;noninteractive"
         TIMEOUT 30
     )
-    add_test(
-        NAME marrow.mcp_transport
-        COMMAND ${Python3_EXECUTABLE} -W error::ResourceWarning
-                ${PROJECT_SOURCE_DIR}/tools/mcp/test_transport.py -v
-    )
-    set_tests_properties(marrow.mcp_transport PROPERTIES
-        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-        LABELS "editor;agent;socket;unit;noninteractive"
-        TIMEOUT 30
-    )
-
-    add_test(
-        NAME marrow.operation_schemas
-        COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tools/mcp/export_operation_schemas.py --check
-    )
-    set_tests_properties(marrow.operation_schemas PROPERTIES
-        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-        LABELS "editor;agent;cli;guardrail;unit;noninteractive"
-        TIMEOUT 30
-    )
 
     add_executable(marrow_agent_headless_tests
         src/tests/agent_headless_tests.cpp
@@ -1549,6 +1538,17 @@ if(BUILD_TESTING)
     set_tests_properties(marrow.cli PROPERTIES
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         LABELS "editor;agent;cli;smoke;noninteractive"
+        TIMEOUT 120
+    )
+
+    add_test(
+        NAME marrow.mcp
+        COMMAND ${Python3_EXECUTABLE} -W error::ResourceWarning
+                ${PROJECT_SOURCE_DIR}/tools/tests/test_marrow_mcp.py $<TARGET_FILE:marrow>
+    )
+    set_tests_properties(marrow.mcp PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        LABELS "editor;agent;cli;mcp;smoke;noninteractive"
         TIMEOUT 120
     )
 

@@ -115,6 +115,8 @@ struct VectorKeyframe {
     AnimationScalar x{0.0f};
     AnimationScalar y{0.0f};
     Interpolation interpolation{};
+    /// The curve of y when it is not the one of x.
+    std::optional<Interpolation> interpolation_y{};
 };
 
 struct VectorSample {
@@ -176,6 +178,57 @@ struct InheritKeyframe {
     BoneInherit inherit{BoneInherit::Normal};
 };
 
+/// The values of an IK constraint that an animation can key.
+struct IkConstraintState {
+    AnimationScalar mix{1.0f};
+    AnimationScalar softness{0.0f};
+    bool bend_positive{true};
+    bool compress{false};
+    bool stretch{false};
+
+    friend bool operator==(const IkConstraintState& left, const IkConstraintState& right) {
+        return left.mix == right.mix && left.softness == right.softness &&
+            left.bend_positive == right.bend_positive && left.compress == right.compress &&
+            left.stretch == right.stretch;
+    }
+    friend bool operator!=(const IkConstraintState& left, const IkConstraintState& right) {
+        return !(left == right);
+    }
+};
+
+/// The values of a transform constraint that an animation can key.
+struct TransformConstraintState {
+    AnimationScalar rotate_mix{0.0f};
+    AnimationScalar translate_mix{0.0f};
+    AnimationScalar scale_mix{0.0f};
+    AnimationScalar shear_mix{0.0f};
+
+    friend bool operator==(
+        const TransformConstraintState& left,
+        const TransformConstraintState& right) {
+        return left.rotate_mix == right.rotate_mix &&
+            left.translate_mix == right.translate_mix && left.scale_mix == right.scale_mix &&
+            left.shear_mix == right.shear_mix;
+    }
+    friend bool operator!=(
+        const TransformConstraintState& left,
+        const TransformConstraintState& right) {
+        return !(left == right);
+    }
+};
+
+struct IkConstraintKeyframe {
+    AnimationScalar time{0.0f};
+    IkConstraintState state{};
+    Interpolation interpolation{};
+};
+
+struct TransformConstraintKeyframe {
+    AnimationScalar time{0.0f};
+    TransformConstraintState state{};
+    Interpolation interpolation{};
+};
+
 struct BoneRotateTimeline {
     std::size_t bone_index{0};
     AnimationScalar setup_rotation{0.0f};
@@ -216,6 +269,16 @@ struct MeshDeformTimeline {
     std::size_t slot_index{0};
     std::string attachment_name;
     std::vector<DeformKeyframe> keyframes;
+};
+
+struct IkConstraintTimeline {
+    std::size_t constraint_index{0};
+    std::vector<IkConstraintKeyframe> keyframes;
+};
+
+struct TransformConstraintTimeline {
+    std::size_t constraint_index{0};
+    std::vector<TransformConstraintKeyframe> keyframes;
 };
 
 struct DrawOrderKeyframe {
@@ -274,7 +337,10 @@ struct SamplingContext {
     std::vector<std::size_t> shear_last_keyframe_indices;
     std::vector<std::size_t> attachment_last_keyframe_indices;
     std::vector<std::size_t> color_last_keyframe_indices;
+    std::vector<std::size_t> dark_color_last_keyframe_indices;
     std::vector<std::size_t> deform_last_keyframe_indices;
+    std::vector<std::size_t> ik_constraint_last_keyframe_indices;
+    std::vector<std::size_t> transform_constraint_last_keyframe_indices;
     std::size_t draw_order_last_keyframe_index{0};
 
     void reset();
@@ -380,6 +446,32 @@ std::optional<SlotColor> sample_color_timeline(
  */
 std::optional<std::vector<double>> sample_deform_timeline(
     const MeshDeformTimeline& timeline,
+    double time,
+    std::size_t* last_keyframe_index = nullptr);
+/**
+ * @brief Samples an IK constraint timeline at a specific time.
+ *
+ * The mix and the softness go from a key to the next by the key's curve; the flags are those of
+ * the key at or before the time.
+ *
+ * @param timeline IK constraint timeline to sample.
+ * @param time Sample time in seconds.
+ * @param last_keyframe_index Optional cache for the last sampled keyframe index.
+ * @return The sampled values, or `std::nullopt` when the timeline is empty.
+ */
+std::optional<IkConstraintState> sample_ik_constraint_timeline(
+    const IkConstraintTimeline& timeline,
+    double time,
+    std::size_t* last_keyframe_index = nullptr);
+/**
+ * @brief Samples a transform constraint timeline at a specific time.
+ * @param timeline Transform constraint timeline to sample.
+ * @param time Sample time in seconds.
+ * @param last_keyframe_index Optional cache for the last sampled keyframe index.
+ * @return The sampled mixes, or `std::nullopt` when the timeline is empty.
+ */
+std::optional<TransformConstraintState> sample_transform_constraint_timeline(
+    const TransformConstraintTimeline& timeline,
     double time,
     std::size_t* last_keyframe_index = nullptr);
 /**

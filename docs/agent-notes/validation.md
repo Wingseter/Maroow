@@ -246,24 +246,24 @@ editor settings.
   the upper one is drawn last, that a hidden group makes no slot and no bone, and that
   an import and a plan accept relative output paths:
   `./build/marrow_psd_import_smoke assets/fixtures/psd_import_sample.psd assets/fixtures/psd_import_sample_reimport.psd`
+- The masks of PSD layers and groups ([what files hold and how to check against real
+  ones](psd-layer-masks.md)): user and vector masks, both together, densities, fill layers
+  with and without their shape in the pixels and nested group masks, each against the exact
+  image of the layer; every refusal by its whole message; damaged sizes, which must reserve
+  nothing (the run stays below 10 MB); and two reimport plans with a changed mask:
+  `./build/marrow_psd_import_smoke assets/fixtures/psd_import_sample.psd assets/fixtures/psd_import_sample_reimport.psd`
 
 ## Agent and MCP
 
 - `marrow` command, including drawing without a window and the read, edit, save and compare sequence: `python3 tools/tests/test_marrow_cli.py build/marrow` (standard library only); also registered as CTest `marrow.cli`. Where the process gets no GPU it prints `SKIP render: …` and still checks the rest. Usage: `docs/root1/cli.md`.
+- `marrow mcp`, the command as an MCP server, in hand-written JSON-RPC lines: `python3 tools/tests/test_marrow_mcp.py build/marrow` (standard library only); also registered as CTest `marrow.mcp`. Its `ProcessTests`, about calls that wait, fail or are given up, are skipped on Windows.
+- `marrow mcp` through the client of the official MCP SDK, by hand and in a virtual environment outside of the repository: `<venv>/bin/python tools/mcp/check_with_sdk.py build/marrow`, once with `pip install mcp` and once with `pip install 'mcp<2'`, whose client speaks only the older revisions of the protocol. When the specification has a new revision, a failure with the newest SDK is the sign that `src/cli/mcp.cpp` has to learn it.
 - `marrow` and the editor on one project at the same time, without a window, a GPU or a network. The two Python files skip their tests on Windows:
   - The locks and the folder the two talk through: `./build/marrow_project_live_tests`; also registered as CTest `marrow.project_live`.
   - Reads, edits, saves and `undo` of the command in an open editor, and what the person sees of them: `python3 tools/tests/test_marrow_live.py build/marrow build/marrow_live_host`; also registered as CTest `marrow.live`. `marrow_live_host` is the editor without its window and is built with the tests. One class or test runs when its name follows, such as `LiveCommandTests`.
   - What the editor does when git or another program changes the project file: `python3 tools/tests/test_editor_disk_changes.py build/marrow build/marrow_live_host`; also registered as CTest `marrow.editor_disk_changes`. Its test with `git checkout` needs `git`.
   - Agents, other programs and the agent socket while the person uses a field, a button or a drop-down of the editor, whose panels ImGui draws here without a window: `python3 tools/tests/test_editor_text_fields.py build/marrow build/marrow_live_host`; also registered as CTest `marrow.editor_text_fields`.
-- AI Agent Control (MCP) launch:
-  1. Start Maroow with agent port: `./build/marrow_editor_shell --agent-port 9876`
-  2. Start MCP server: `source tools/mcp/venv/bin/activate && python3 tools/mcp/server.py`
-  3. Test end-to-end: `source tools/mcp/venv/bin/activate && python3 tools/mcp/test_client.py`
-- MCP schema syntax validation: `tools/mcp/venv/bin/python -m py_compile tools/mcp/server.py tools/mcp/test_client.py tools/mcp/tools/editing.py tools/mcp/tools/inspection.py`
 - Agent registry validation (69 operations, including parameter, animation-duration, timeline-interpolation, timeline-curve-mode, timeline-loop-boundary, timeline key-time scaling, mesh weight rebind, deterministic automatic weight generation, and constraint rename/delete authoring): `./build/marrow_agent_dispatch_smoke`
-- Parameter Agent/MCP E2E: start `./build/marrow_editor_shell --project assets/fixtures/parameter_face_basic.marrow --agent-port 9876`, then run `tools/mcp/venv/bin/python tools/mcp/test_client.py --parameter-only`
-- MCP transport safety: `python3 -W error::ResourceWarning tools/mcp/test_transport.py -v` (Python 3.9+, standard library only); also registered as CTest `marrow.mcp_transport`.
-- MCP stdio integration: `tools/mcp/venv/bin/python -W error::ResourceWarning tools/mcp/test_stdio.py -v`. Transport/timeout contracts are in `tools/mcp/README.md`; Phase 1 execution evidence is in `docs/superpowers/plans/2026-09-12-mcp-transport-safety.md`.
 
 ## Runtime, binary format and C API
 
@@ -306,7 +306,7 @@ editor settings.
 - Skeleton validator CI report: `./build/marrow_validator --skip-render --report /tmp/player_idle_validator.json assets/fixtures/player_idle.mskl assets/fixtures/player_idle.matl && python3 -m json.tool /tmp/player_idle_validator.json > /dev/null`
 - Skeleton validator selected animation/skin sample: `./build/marrow_validator --skip-render --animation idle --skin default --time 0.2 --report /tmp/player_idle_idle_validator.json assets/fixtures/player_idle.mskl assets/fixtures/player_idle.matl && python3 -m json.tool /tmp/player_idle_idle_validator.json > /dev/null`
 - Spine import-report validator integration: `./build/spine_to_marrow --report /tmp/spine_import_report.json assets/fixtures/spine_import_sample.json /tmp/spine_import_sample.mskl && ./build/spine_to_marrow assets/fixtures/spine_import_sample.atlas /tmp/spine_import_sample.matl && ./build/marrow_validator --skip-render --import-report /tmp/spine_import_report.json --report /tmp/spine_import_validator.json /tmp/spine_import_sample.mskl /tmp/spine_import_sample_hero_page.matl && python3 -m json.tool /tmp/spine_import_validator.json > /dev/null`
-- Spine JSON + atlas importer smoke test (includes curve, weighted-mesh pruning, owl zero-weight weighted-mesh, and tank weighted-clipping regressions): `./build/marrow_spine_import_smoke assets/fixtures/spine_import_sample.json assets/fixtures/spine_import_sample.atlas`
+- Spine JSON + atlas importer smoke test (includes curve, weighted-mesh pruning, owl zero-weight weighted-mesh, and tank weighted-clipping regressions, and the poses of the five examples against Spine's rules): `./build/marrow_spine_import_smoke assets/fixtures/spine_import_sample.json assets/fixtures/spine_import_sample.atlas`; also registered as CTest `marrow.spine_import`.
 - Official Spine 4.2 example JSON import batch (owl, goblins, spineboy, tank, raptor): `mkdir -p /tmp/marrow-mar113-batch && for asset in owl goblins spineboy tank raptor; do ./build/spine_to_marrow assets/spine-examples/$asset/$asset-pro.json /tmp/marrow-mar113-batch/$asset.mskl || exit 1; done`
 - Official Spine 4.2 example atlas import batch: `for asset in owl goblins spineboy tank raptor; do ./build/spine_to_marrow assets/spine-examples/$asset/$asset.atlas /tmp/marrow-mar113-batch/$asset.matl || exit 1; done`
 - Official Spine 4.2 example metadata inspection batch: `for asset in owl goblins spineboy tank raptor; do echo "== $asset =="; ./build/marrow_inspect /tmp/marrow-mar113-batch/$asset.mskl | sed -n '1,3p' || exit 1; done`
@@ -341,6 +341,7 @@ editor settings.
 | Transform us/skeleton | 4.00 | 0.00 | <4.00 | PASS |
 | Total us/skeleton | ~232.00 | ~15.38 | <76.00 | PASS |
 - MAR-104 brief reference: the story estimated `59us * 0.55 ~= 32us`; the validated acceptance run now measures `constraint_us=13.81`.
+- Spine motion, 2026-12-26, medians of 7 runs of the acceptance benchmark in turn with the commit before (`b129301`: `frame_ms=1.41`, `constraint_us=9.83`, `checksum=59403.79`): constraint keys and exact angles `frame_ms=1.42`, `constraint_us=9.87`, `checksum=59422.32`. The checksum changes because exact angles move the poses of IK by fractions of a unit. They move existing rigs a little as well: in `assets/fixtures` the bones of IK by at most 0.54 units, and the tip of the ribbon in `physics_constraints.mskl`, while its physics runs, by 3.5 units in one run and 6.2 in another. The world-space transform constraint and `order` after that change nothing in the benchmark, which uses neither: `frame_ms=1.42` against 1.44, the same checksum. Nor do the dark color track and the import of color and deform keys: `frame_ms=1.41` against 1.40 before them and 1.43 for `b129301`, the same checksum. On real rigs, `Skeleton::apply_animation` and `update_world_transforms` of the imported spineboy and raptor, every animation at 60 frames a second: 7.94 and 7.07 us a frame against 8.83 and 8.50 for `b129301`, because the key cursors are now prepared only for bones that have a track. A curve for y, and curves that are followed between two entries of their table, change that by a few percent: 8.13 and 7.36 us against 8.23 and 7.09 before them and 9.42 and 8.59 for `b129301`, medians of 11 runs with the same files on a busier machine. The benchmark has `frame_ms=1.46` against 1.52 for `b129301`, and `checksum=59422.32` as before them. Loading spineboy takes 10.4 ms against 9.0 for `b129301`.
 - Stress harness benchmark with custom skeleton count and bone complexity: `./build-bench/marrow_benchmark --skeletons 150 --bones 96`
 - Stress harness benchmark with an active synthetic clip stack: `./build-bench/marrow_benchmark --skeletons 150 --bones 96 --clips`
 - Idle constraint dirty-skip benchmark: `./build-bench/marrow_benchmark --skeletons 200 --constraint-drive idle`

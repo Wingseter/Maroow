@@ -122,6 +122,9 @@ bool animation_timing_equal(
         return left_timeline.slot_index == right_timeline.slot_index &&
             left_timeline.attachment_name == right_timeline.attachment_name;
     };
+    const auto same_constraint = [](const auto& left_timeline, const auto& right_timeline) {
+        return left_timeline.constraint_index == right_timeline.constraint_index;
+    };
 
     if (!timeline_timing_equal(
             left.bone_rotate_timelines, right.bone_rotate_timelines, same_bone) ||
@@ -138,7 +141,15 @@ bool animation_timing_equal(
         !timeline_timing_equal(
             left.slot_color_timelines, right.slot_color_timelines, same_slot) ||
         !timeline_timing_equal(
-            left.mesh_deform_timelines, right.mesh_deform_timelines, same_mesh)) {
+            left.slot_dark_color_timelines, right.slot_dark_color_timelines, same_slot) ||
+        !timeline_timing_equal(
+            left.mesh_deform_timelines, right.mesh_deform_timelines, same_mesh) ||
+        !timeline_timing_equal(
+            left.ik_constraint_timelines, right.ik_constraint_timelines, same_constraint) ||
+        !timeline_timing_equal(
+            left.transform_constraint_timelines,
+            right.transform_constraint_timelines,
+            same_constraint)) {
         return false;
     }
 
@@ -337,6 +348,11 @@ public:
                  entry.snapshot_slot_states.size() != data_->slots().size()) ||
                 (!entry.snapshot_mesh_deforms.empty() &&
                  entry.snapshot_mesh_deforms.size() != data_->slots().size()) ||
+                (!entry.snapshot_ik_constraints.empty() &&
+                 entry.snapshot_ik_constraints.size() != data_->ik_constraints().size()) ||
+                (!entry.snapshot_transform_constraints.empty() &&
+                 entry.snapshot_transform_constraints.size() !=
+                     data_->transform_constraints().size()) ||
                 (!entry.snapshot_draw_order.empty() &&
                  entry.snapshot_draw_order.size() != data_->slots().size());
             if (invalid_animation || invalid_bone_filter || incompatible_pose) {

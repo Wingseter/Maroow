@@ -61,7 +61,19 @@ void reset_sampling_cursors(SamplingContext* context) {
         context->attachment_last_keyframe_indices.end(),
         0);
     std::fill(context->color_last_keyframe_indices.begin(), context->color_last_keyframe_indices.end(), 0);
+    std::fill(
+        context->dark_color_last_keyframe_indices.begin(),
+        context->dark_color_last_keyframe_indices.end(),
+        0);
     std::fill(context->deform_last_keyframe_indices.begin(), context->deform_last_keyframe_indices.end(), 0);
+    std::fill(
+        context->ik_constraint_last_keyframe_indices.begin(),
+        context->ik_constraint_last_keyframe_indices.end(),
+        0);
+    std::fill(
+        context->transform_constraint_last_keyframe_indices.begin(),
+        context->transform_constraint_last_keyframe_indices.end(),
+        0);
     context->draw_order_last_keyframe_index = 0;
 }
 
@@ -77,7 +89,12 @@ void resize_sampling_cursors(const AnimationData& animation, SamplingContext* co
     context->shear_last_keyframe_indices.assign(animation.bone_shear_timelines.size(), 0);
     context->attachment_last_keyframe_indices.assign(animation.slot_attachment_timelines.size(), 0);
     context->color_last_keyframe_indices.assign(animation.slot_color_timelines.size(), 0);
+    context->dark_color_last_keyframe_indices.assign(
+        animation.slot_dark_color_timelines.size(), 0);
     context->deform_last_keyframe_indices.assign(animation.mesh_deform_timelines.size(), 0);
+    context->ik_constraint_last_keyframe_indices.assign(animation.ik_constraint_timelines.size(), 0);
+    context->transform_constraint_last_keyframe_indices.assign(
+        animation.transform_constraint_timelines.size(), 0);
     context->draw_order_last_keyframe_index = 0;
 }
 
@@ -189,7 +206,10 @@ AnimationData::AnimationData(const AnimationData& other)
       bone_shear_timelines(other.bone_shear_timelines),
       slot_attachment_timelines(other.slot_attachment_timelines),
       slot_color_timelines(other.slot_color_timelines),
+      slot_dark_color_timelines(other.slot_dark_color_timelines),
       mesh_deform_timelines(other.mesh_deform_timelines),
+      ik_constraint_timelines(other.ik_constraint_timelines),
+      transform_constraint_timelines(other.transform_constraint_timelines),
       draw_order_timeline_data(other.draw_order_timeline_data),
       event_timeline_data(other.event_timeline_data),
       bone_timeline_index(other.bone_timeline_index.size()) {
@@ -213,7 +233,10 @@ AnimationData& AnimationData::operator=(const AnimationData& other) {
     bone_shear_timelines = other.bone_shear_timelines;
     slot_attachment_timelines = other.slot_attachment_timelines;
     slot_color_timelines = other.slot_color_timelines;
+    slot_dark_color_timelines = other.slot_dark_color_timelines;
     mesh_deform_timelines = other.mesh_deform_timelines;
+    ik_constraint_timelines = other.ik_constraint_timelines;
+    transform_constraint_timelines = other.transform_constraint_timelines;
     draw_order_timeline_data = other.draw_order_timeline_data;
     event_timeline_data = other.event_timeline_data;
     bone_timeline_index.resize(other.bone_timeline_index.size());
@@ -269,7 +292,11 @@ void AnimationData::prepare_sampling_context(SamplingContext* context, double ti
         context->shear_last_keyframe_indices.size() != bone_shear_timelines.size() ||
         context->attachment_last_keyframe_indices.size() != slot_attachment_timelines.size() ||
         context->color_last_keyframe_indices.size() != slot_color_timelines.size() ||
-        context->deform_last_keyframe_indices.size() != mesh_deform_timelines.size();
+        context->dark_color_last_keyframe_indices.size() != slot_dark_color_timelines.size() ||
+        context->deform_last_keyframe_indices.size() != mesh_deform_timelines.size() ||
+        context->ik_constraint_last_keyframe_indices.size() != ik_constraint_timelines.size() ||
+        context->transform_constraint_last_keyframe_indices.size() !=
+            transform_constraint_timelines.size();
 
     if (animation_changed || cursor_layout_changed) {
         context->animation = this;
@@ -335,6 +362,13 @@ void AnimationData::prune_constant_timelines(
         return has_single_key_at_origin(timeline) &&
             timeline.slot_index < slots.size() &&
             slot_color_matches(timeline.keyframes.front().color, slots[timeline.slot_index].color);
+    });
+    erase_matching_timelines(&slot_dark_color_timelines, [&](const SlotColorTimeline& timeline) {
+        return has_single_key_at_origin(timeline) &&
+            timeline.slot_index < slots.size() &&
+            slots[timeline.slot_index].dark_color.has_value() &&
+            slot_color_matches(
+                timeline.keyframes.front().color, *slots[timeline.slot_index].dark_color);
     });
     erase_matching_timelines(&mesh_deform_timelines, [&](const MeshDeformTimeline& timeline) {
         return has_single_key_at_origin(timeline) &&
@@ -465,12 +499,12 @@ std::optional<double> AnimationData::sample_bone_rotation(
     std::size_t bone_index,
     double time,
     SamplingContext* context) const {
-    prepare_sampling_context(context, time);
     const BoneRotateTimeline* timeline = find_rotate_timeline(bone_index);
     if (timeline == nullptr) {
         return std::nullopt;
     }
 
+    prepare_sampling_context(context, time);
     std::size_t* last_keyframe_index = nullptr;
     if (context != nullptr && !bone_rotate_timelines.empty()) {
         last_keyframe_index = cursor_at(
@@ -485,12 +519,12 @@ const InheritKeyframe* AnimationData::sample_bone_inherit(
     std::size_t bone_index,
     double time,
     SamplingContext* context) const {
-    prepare_sampling_context(context, time);
     const BoneInheritTimeline* timeline = find_inherit_timeline(bone_index);
     if (timeline == nullptr) {
         return nullptr;
     }
 
+    prepare_sampling_context(context, time);
     std::size_t* last_keyframe_index = nullptr;
     if (context != nullptr && !bone_inherit_timelines.empty()) {
         last_keyframe_index = cursor_at(
@@ -505,12 +539,12 @@ std::optional<VectorSample> AnimationData::sample_bone_translation(
     std::size_t bone_index,
     double time,
     SamplingContext* context) const {
-    prepare_sampling_context(context, time);
     const BoneTranslateTimeline* timeline = find_translate_timeline(bone_index);
     if (timeline == nullptr) {
         return std::nullopt;
     }
 
+    prepare_sampling_context(context, time);
     std::size_t* last_keyframe_index = nullptr;
     if (context != nullptr && !bone_translate_timelines.empty()) {
         last_keyframe_index = cursor_at(
@@ -525,12 +559,12 @@ std::optional<VectorSample> AnimationData::sample_bone_scale(
     std::size_t bone_index,
     double time,
     SamplingContext* context) const {
-    prepare_sampling_context(context, time);
     const BoneScaleTimeline* timeline = find_scale_timeline(bone_index);
     if (timeline == nullptr) {
         return std::nullopt;
     }
 
+    prepare_sampling_context(context, time);
     std::size_t* last_keyframe_index = nullptr;
     if (context != nullptr && !bone_scale_timelines.empty()) {
         last_keyframe_index = cursor_at(
@@ -545,12 +579,12 @@ std::optional<VectorSample> AnimationData::sample_bone_shear(
     std::size_t bone_index,
     double time,
     SamplingContext* context) const {
-    prepare_sampling_context(context, time);
     const BoneShearTimeline* timeline = find_shear_timeline(bone_index);
     if (timeline == nullptr) {
         return std::nullopt;
     }
 
+    prepare_sampling_context(context, time);
     std::size_t* last_keyframe_index = nullptr;
     if (context != nullptr && !bone_shear_timelines.empty()) {
         last_keyframe_index = cursor_at(
@@ -672,7 +706,16 @@ double AnimationData::inferred_duration() const {
     for (const SlotColorTimeline& timeline : slot_color_timelines) {
         max_time = std::max(max_time, timeline_duration(timeline.keyframes));
     }
+    for (const SlotColorTimeline& timeline : slot_dark_color_timelines) {
+        max_time = std::max(max_time, timeline_duration(timeline.keyframes));
+    }
     for (const MeshDeformTimeline& timeline : mesh_deform_timelines) {
+        max_time = std::max(max_time, timeline_duration(timeline.keyframes));
+    }
+    for (const IkConstraintTimeline& timeline : ik_constraint_timelines) {
+        max_time = std::max(max_time, timeline_duration(timeline.keyframes));
+    }
+    for (const TransformConstraintTimeline& timeline : transform_constraint_timelines) {
         max_time = std::max(max_time, timeline_duration(timeline.keyframes));
     }
     if (draw_order_timeline_data.has_value()) {
@@ -774,6 +817,14 @@ void Skeleton::reset_to_setup_pose_state(bool reset_slots_and_draw_order) {
         deform_state.attachment_name.clear();
         deform_state.vertex_offsets.clear();
     }
+    ik_constraint_states_.resize(data_->ik_constraints().size());
+    for (std::size_t index = 0; index < ik_constraint_states_.size(); ++index) {
+        ik_constraint_states_[index] = data_->ik_constraints()[index].setup_state();
+    }
+    transform_constraint_states_.resize(data_->transform_constraints().size());
+    for (std::size_t index = 0; index < transform_constraint_states_.size(); ++index) {
+        transform_constraint_states_[index] = data_->transform_constraints()[index].setup_state();
+    }
 
     if (reset_slots_and_draw_order) {
         apply_setup_attachments();
@@ -844,6 +895,41 @@ void Skeleton::apply_animation(
         }
     }
 
+    for (std::size_t timeline_index = 0; timeline_index < animation.ik_constraint_timelines.size();
+         ++timeline_index) {
+        const IkConstraintTimeline& timeline = animation.ik_constraint_timelines[timeline_index];
+        if (timeline.constraint_index >= ik_constraint_states_.size()) {
+            continue;
+        }
+
+        if (const std::optional<IkConstraintState> state = sample_ik_constraint_timeline(
+                timeline,
+                time,
+                cursor_at(&sampling_context.ik_constraint_last_keyframe_indices, timeline_index))) {
+            ik_constraint_states_[timeline.constraint_index] = *state;
+        }
+    }
+
+    for (std::size_t timeline_index = 0;
+         timeline_index < animation.transform_constraint_timelines.size();
+         ++timeline_index) {
+        const TransformConstraintTimeline& timeline =
+            animation.transform_constraint_timelines[timeline_index];
+        if (timeline.constraint_index >= transform_constraint_states_.size()) {
+            continue;
+        }
+
+        if (const std::optional<TransformConstraintState> state =
+                sample_transform_constraint_timeline(
+                    timeline,
+                    time,
+                    cursor_at(
+                        &sampling_context.transform_constraint_last_keyframe_indices,
+                        timeline_index))) {
+            transform_constraint_states_[timeline.constraint_index] = *state;
+        }
+    }
+
     for (std::size_t timeline_index = 0; timeline_index < animation.slot_attachment_timelines.size();
          ++timeline_index) {
         const SlotAttachmentTimeline& timeline = animation.slot_attachment_timelines[timeline_index];
@@ -874,6 +960,22 @@ void Skeleton::apply_animation(
                 time,
                 cursor_at(&sampling_context.color_last_keyframe_indices, timeline_index))) {
             slot_states_[timeline.slot_index].color = *color;
+        }
+    }
+
+    for (std::size_t timeline_index = 0;
+         timeline_index < animation.slot_dark_color_timelines.size();
+         ++timeline_index) {
+        const SlotColorTimeline& timeline = animation.slot_dark_color_timelines[timeline_index];
+        if (timeline.slot_index >= slot_states_.size()) {
+            continue;
+        }
+
+        if (const std::optional<SlotColor> color = sample_color_timeline(
+                timeline,
+                time,
+                cursor_at(&sampling_context.dark_color_last_keyframe_indices, timeline_index))) {
+            slot_states_[timeline.slot_index].dark_color = *color;
         }
     }
 

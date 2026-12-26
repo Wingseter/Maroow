@@ -18,4 +18,10 @@ namespace marrow::cli {
  */
 std::string arguments_problem(std::string_view command, const runtime::json::Value& args);
 
+/// @brief The same check for one object of arguments and one schema. `name` is what takes them.
+std::string value_problem(
+    const runtime::json::Value& value,
+    const runtime::json::Value& schema,
+    std::string_view name);
+
 } // namespace marrow::cli

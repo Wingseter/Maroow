@@ -108,6 +108,8 @@ struct TransformKeyframeEdit {
     runtime::Interpolation interpolation{};
     TimelineCurveMode curve_mode{TimelineCurveMode::Manual};
     TimelineScalarComponent curve_driver{TimelineScalarComponent::Angle};
+    /// The curve of y when it is not the one of x. A curve that is set in the editor is for both.
+    std::optional<runtime::Interpolation> interpolation_y{};
 };
 
 struct TransformTimelineEdit {

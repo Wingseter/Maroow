@@ -6,7 +6,10 @@
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
+#include <memory>
 #include <optional>
+#include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1588,72 +1591,29 @@ bool verify_tank_weighted_clipping_import() {
     return ok;
 }
 
+/// Path timelines, which only the tank has, are the ones that are still skipped.
 bool verify_real_asset_constraint_timeline_warnings() {
-    struct ConstraintTimelineWarningExpectation {
-        std::filesystem::path source_path;
-        std::string animation_path_fragment;
-        std::string timeline_types_fragment;
-    };
-
-    const std::vector<ConstraintTimelineWarningExpectation> expectations{
-        {
-            "assets/spine-examples/spineboy/spineboy-pro.json",
-            "$.animations.aim",
-            "ik, transform",
-        },
-        {
-            "assets/spine-examples/tank/tank-pro.json",
-            "$.animations.drive",
-            "path",
-        },
-        {
-            "assets/spine-examples/raptor/raptor-pro.json",
-            "$.animations.walk",
-            "ik",
-        },
-    };
-
     bool ok = true;
-    for (const auto& expectation : expectations) {
-        const auto import_result =
-            marrow::runtime::import_spine_json_file(expectation.source_path);
-        const std::string label = expectation.source_path.filename().string();
-        ok &= expect(import_result.document.has_value(), label + " should still import");
+    for (const std::string name : {"raptor", "spineboy", "tank"}) {
+        const auto import_result = marrow::runtime::import_spine_json_file(
+            "assets/spine-examples/" + name + "/" + name + "-pro.json");
+        ok &= expect(import_result.document.has_value(), name + " should still import");
+        const bool reported = diagnostics_include_fragments(
+            import_result.report,
+            marrow::runtime::SpineImportDiagnosticSeverity::Unsupported,
+            "constraint_timelines_skipped",
+            {});
         ok &= expect(
-            warnings_include_fragments(
-                import_result.warnings,
-                {
-                    expectation.animation_path_fragment,
-                    "skipped unsupported Spine constraint timelines",
-                    expectation.timeline_types_fragment,
-                }),
-            label + " should warn about skipped constraint timelines");
-        ok &= expect(
-            import_result.report.status ==
-                marrow::runtime::SpineImportStatus::AcceptedWithWarnings,
-            label + " report should import with warnings");
-        ok &= expect(
-            diagnostics_include_fragments(
-                import_result.report,
-                marrow::runtime::SpineImportDiagnosticSeverity::Unsupported,
-                "constraint_timelines_skipped",
-                {
-                    expectation.animation_path_fragment,
-                    expectation.timeline_types_fragment,
-                }),
-            label + " report should warn about skipped constraint timelines");
-        if (!import_result.document.has_value()) {
-            continue;
+            reported == (name == "tank"),
+            name + (reported ? " should import" : " should report") + " its constraint timelines");
+        if (name == "tank") {
+            ok &= expect(
+                warnings_include_fragments(
+                    import_result.warnings,
+                    {"$.animations.drive", "skipped unsupported Spine constraint timelines: path"}),
+                "the tank should warn about its path timelines alone");
         }
-
-        const auto load_result = marrow::runtime::load_skeleton_data(*import_result.document);
-        ok &= expect(load_result.skeleton_data != nullptr, label + " imported document should load");
-        ok &= expect(
-            load_result.skeleton_data != nullptr &&
-                !load_result.skeleton_data->animations().empty(),
-            label + " should keep its animations after skipping constraint timelines");
     }
-
     return ok;
 }
 
@@ -1688,6 +1648,19 @@ std::string rule_rig(
         std::string(bone_members) + R"json(}],
         "slots": [{"name": "slot", "bone": "bone"}], "skins": [{"name": "default"}], )json" +
         std::string(sections) + R"json("animations": {"move": {)json" + std::string(animation) +
+        "}}}";
+}
+
+/// A rig for the timelines of slots and attachments. Both slots are red in the setup pose;
+/// `tinted` is transparent and has a blue dark color, `plain` shows the attachment `wing`.
+/// The bone `back` points against `front`.
+std::string slot_rig(std::string_view skins, std::string_view animation) {
+    return R"json({"skeleton": {"spine": "4.2.22"},
+        "bones": [{"name": "root"}, {"name": "front"}, {"name": "back", "scaleX": -1, "scaleY": -1}],
+        "slots": [{"name": "tinted", "bone": "root", "color": "ff000000", "dark": "0000ff"},
+                  {"name": "plain", "bone": "root", "color": "ff0000ff", "attachment": "wing"}],
+        "skins": [)json" +
+        std::string(skins) + R"json(], "animations": {"move": {)json" + std::string(animation) +
         "}}}";
 }
 
@@ -1766,6 +1739,9 @@ bool expect_transform_mixes(
         ok &= expect_near(constraint.translate_mix, expected[1], 1e-6, label + " translate mix");
         ok &= expect_near(constraint.scale_mix, expected[2], 1e-6, label + " scale mix");
         ok &= expect_near(constraint.shear_mix, expected[3], 1e-6, label + " shear mix");
+        ok &= expect(
+            constraint.space == marrow::runtime::TransformConstraintSpace::World,
+            label + " should follow its source in world space");
         return ok;
     }
     return expect(false, label + " should import");
@@ -1916,12 +1892,123 @@ bool verify_constraint_order(const marrow::runtime::json::Document& spine_sample
         std::string names;
         for (const Value& constraint :
              marrow::runtime::json::find_member(result.document->root, kind)->as_array()) {
-            names += marrow::runtime::json::find_member(constraint, "name")->as_string() + ' ';
+            names += marrow::runtime::json::find_member(constraint, "name")->as_string() + ' ' +
+                marrow::runtime::json::serialize_compact(
+                    *marrow::runtime::json::find_member(constraint, "order")) +
+                ' ';
         }
         ok &= expect(
-            names == "b unordered a c ",
-            std::string(kind) + " constraints should be sorted by order, got " + names);
+            names == "b 0 unordered 0 a 1 c 1 ",
+            std::string(kind) + " constraints should be sorted by order and keep it, got " +
+                names);
     }
+    return ok;
+}
+
+bool verify_constraint_keys() {
+    using marrow::runtime::json::parse_document;
+    constexpr const char* kConstraints = R"json(
+        "ik": [{"name": "reach", "bones": ["bone"], "target": "source",
+                "mix": 0.25, "softness": 4, "bendPositive": false, "stretch": true}],
+        "transform": [{"name": "follow", "bones": ["bone"], "target": "source",
+                "mixRotate": 0.1, "mixX": 0.2, "mixScaleX": 0.3, "mixShearY": 0.4}], )json";
+    const auto import_keys = [&](std::string_view keys, marrow::runtime::SpineImportReport* report) {
+        return import_text(rule_rig("", kConstraints, keys), report);
+    };
+    marrow::runtime::SpineImportReport report;
+    const auto expect_track = [&](std::string_view keys,
+                                  const char* kind,
+                                  const char* name,
+                                  std::string_view expected,
+                                  const char* message) {
+        const auto document = import_keys(keys, &report);
+        return document.has_value() &&
+            expect_json(
+                find_nested_member(document->root, {"animations", "move", kind, name}),
+                expected,
+                message);
+    };
+
+    bool ok = expect_track(
+        R"("ik": {"reach": [{"time": 1}, {"time": 2, "mix": 0.5, "curve": "stepped"},
+            {"time": 3, "softness": 8, "compress": true}]})",
+        "ik",
+        "reach",
+        R"([{"bendPositive":false,"compress":false,"curve":"stepped","mix":0.25,"softness":4,)"
+        R"("stretch":true,"time":0},)"
+        R"({"bendPositive":true,"compress":false,"curve":"linear","mix":1,"softness":0,)"
+        R"("stretch":false,"time":1},)"
+        R"({"bendPositive":true,"compress":false,"curve":"stepped","mix":0.5,"softness":0,)"
+        R"("stretch":false,"time":2},)"
+        R"({"bendPositive":true,"compress":true,"curve":"linear","mix":1,"softness":8,)"
+        R"("stretch":false,"time":3}])",
+        "an IK key should have Spine's defaults, and the setup values should hold until the first");
+    ok &= expect(report.diagnostics.empty(), "IK keys should import without a diagnostic");
+
+    ok &= expect_track(
+        R"("transform": {"follow": [
+            {"mixRotate": 0, "mixX": 0, "mixScaleX": 0, "mixShearY": 0,
+             "curve": [0.25, 0, 0.75, 1, 0.25, 0, 0.75, 1, 0.25, 0, 0.75, 1,
+                       0.25, 0, 0.75, 1, 0.25, 0, 0.75, 1, 0.25, 0, 0.75, 1]},
+            {"time": 1}]})",
+        "transform",
+        "follow",
+        R"([{"curve":[0.25,0,0.75,1],"rotateMix":0,"scaleMix":0,"shearMix":0,"time":0,)"
+        R"("translateMix":0},)"
+        R"({"curve":"linear","rotateMix":1,"scaleMix":1,"shearMix":1,"time":1,"translateMix":1}])",
+        "a transform key should have Spine's defaults and one curve");
+    ok &= expect(report.diagnostics.empty(), "transform keys should import without a diagnostic");
+
+    ok &= expect_track(
+        R"("transform": {"follow": [
+            {"rotateMix": 0.5, "translateMix": 0.25, "scaleMix": 0.75, "shearMix": 0}]})",
+        "transform",
+        "follow",
+        R"([{"curve":"linear","rotateMix":0.5,"scaleMix":0.75,"shearMix":0,"time":0,)"
+        R"("translateMix":0.25}])",
+        "the 3.8 names should import");
+
+    // The y mixes and their curves are left out; the curve of x stays as it is.
+    ok &= expect_track(
+        R"("transform": {"follow": [
+            {"mixX": 0, "mixY": 0.5, "mixScaleX": 1,
+             "curve": [0, 1, 1, 1, 0.25, 0, 0.75, 1, 0, 0.5, 0, 0.5,
+                       0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1]},
+            {"time": 1, "mixY": 0, "mixScaleY": 0.5}]})",
+        "transform",
+        "follow",
+        R"([{"curve":[0.25,0,0.75,1],"rotateMix":1,"scaleMix":1,"shearMix":1,"time":0,)"
+        R"("translateMix":0},)"
+        R"({"curve":"linear","rotateMix":1,"scaleMix":1,"shearMix":1,"time":1,"translateMix":1}])",
+        "a key should take the mixes of x");
+    ok &= expect(
+        report.diagnostics.size() == 2U &&
+            diagnostics_include_fragments(
+                report,
+                marrow::runtime::SpineImportDiagnosticSeverity::Warning,
+                "warning",
+                {"transform.follow[0]", "mixX 0", "mixY 0.5"}) &&
+            diagnostics_include_fragments(
+                report,
+                marrow::runtime::SpineImportDiagnosticSeverity::Warning,
+                "warning",
+                {"transform.follow[1]", "mixScaleX 1", "mixScaleY 0.5"}),
+        "a track should report the first key of each split mix");
+
+    const auto nothing = import_keys(R"("ik": {"reach": []})", &report);
+    ok &= expect(
+        nothing.has_value() &&
+            find_nested_member(nothing->root, {"animations", "move", "ik"}) == nullptr,
+        "a timeline without keys should give no track");
+
+    const auto unknown = marrow::runtime::import_spine_json_document(
+        *parse_document(
+             rule_rig("", kConstraints, R"("ik": {"follow": [{}]})"), "<unknown constraint>")
+             .document);
+    ok &= expect(
+        !unknown &&
+            unknown.error->message.find("unknown ik constraint 'follow'") != std::string::npos,
+        "a key for a constraint of another kind should be refused");
     return ok;
 }
 
@@ -1930,7 +2017,7 @@ bool verify_curve_times() {
         const char* label;
         const char* timeline;
         std::array<double, 4> curve;
-        std::size_t diagnostics;
+        std::optional<std::array<double, 4>> curve_y;
     };
     bool ok = true;
     for (const Expectation& expectation : {
@@ -1938,38 +2025,44 @@ bool verify_curve_times() {
                  "a first control point after the second",
                  R"("rotate": [{"value": 0, "curve": [0.8, 2, 0.2, 9]}, {"time": 1, "value": 10}])",
                  {0.8, 0.2, 0.2, 0.9},
-                 0U},
+                 std::nullopt},
              Expectation{
                  "the same in a two-axis track",
                  R"("translate": [{"curve": [0.8, 2, 0.2, 9, 0.8, 4, 0.2, 18]},
                     {"time": 1, "x": 10, "y": 20}])",
                  {0.8, 0.2, 0.2, 0.9},
-                 0U},
+                 std::nullopt},
              Expectation{
-                 "two axes with a curve each, joined by the square of their way",
+                 "two axes with a curve each",
                  R"("translate": [{"curve": [0.2, 1, 0.8, 9, 0.4, 10, 0.6, 18]},
                     {"time": 1, "x": 10, "y": 20}])",
-                 {0.36, 0.42, 0.64, 0.9},
-                 1U},
+                 {0.2, 0.1, 0.8, 0.9},
+                 std::array<double, 4>{0.4, 0.5, 0.6, 0.9}},
+             Expectation{
+                 "two axes of which one stays as it is",
+                 R"("translate": [{"curve": [0.4, 0, 0.6, 0, 0.2, 2, 0.8, 18]},
+                    {"time": 1, "y": 20}])",
+                 {0.2, 0.1, 0.8, 0.9},
+                 std::nullopt},
              Expectation{
                  "a segment that lies within 0 to 1 second",
                  R"("rotate": [{"time": 0, "value": 0},
                     {"time": 0.5, "value": 10, "curve": [0.8, 12, 0.6, 19]},
                     {"time": 0.9, "value": 20}])",
                  {0.75, 0.2, 0.25, 0.9},
-                 0U},
+                 std::nullopt},
              Expectation{
                  "a control time that is off by rounding",
                  R"("rotate": [{"value": 0, "curve": [0.3, 2, 0.667, 10]},
                     {"time": 0.6664, "value": 10}])",
                  {0.3 / 0.6664, 0.2, 1.0, 1.0},
-                 0U},
+                 std::nullopt},
              Expectation{
-                 "a control time far outside",
-                 R"("rotate": [{"value": 0, "curve": [-0.2, 2, 1.4, 9]},
-                    {"time": 1, "value": 10}])",
-                 {0.0, 0.2, 1.0, 0.9},
-                 1U}}) {
+                 "a curve whose time stands still for a moment",
+                 R"("rotate": [{"time": 0.0951, "value": 0, "curve": [1.2537, 2, 0.095, 9]},
+                    {"time": 1.2537, "value": 10}])",
+                 {1.0, 0.2, 0.0, 0.9},
+                 std::nullopt}}) {
         marrow::runtime::SpineImportReport report;
         const auto document = import_text(
             rule_rig("", "", R"("bones": {"bone": {)" + std::string(expectation.timeline) + "}}"),
@@ -1995,10 +2088,26 @@ bool verify_curve_times() {
             expectation.curve[3],
             1e-5,
             expectation.label);
+        const std::string label_y = std::string(expectation.label) + ", y";
+        const bool has_curve_y =
+            translate != nullptr && translate->keyframes.front().interpolation_y.has_value();
         ok &= expect(
-            report.diagnostics.size() == expectation.diagnostics,
-            std::string(expectation.label) + " should give " +
-                std::to_string(expectation.diagnostics) + " diagnostics");
+            has_curve_y == expectation.curve_y.has_value(),
+            label_y + " should have a curve of its own only when it differs");
+        if (has_curve_y && expectation.curve_y.has_value()) {
+            const auto& expected = *expectation.curve_y;
+            ok &= expect_curve_points(
+                *translate->keyframes.front().interpolation_y,
+                expected[0],
+                expected[1],
+                expected[2],
+                expected[3],
+                1e-5,
+                label_y);
+        }
+        ok &= expect(
+            report.diagnostics.empty(),
+            std::string(expectation.label) + " should import without a diagnostic");
     }
 
     const auto one_axis = marrow::runtime::json::parse_document(
@@ -2035,6 +2144,200 @@ bool verify_curve_times() {
                 1e-5,
                 "goblins right-upper-leg curve at 0.7333, number " + std::to_string(index));
         }
+    }
+    return ok;
+}
+
+/// Where the time of a Spine curve runs back or past a key, the value jumps. The importer cuts such
+/// a curve into keys that Marrow can hold and puts a stepped key right before the jump.
+bool verify_cut_curves() {
+    using marrow::runtime::json::find_member;
+    struct Key {
+        double time;
+        double angle;
+        std::vector<double> curve;
+    };
+    struct Expectation {
+        const char* label;
+        const char* rotate;
+        /// The key before the last one is stepped where it has no curve.
+        std::vector<Key> keys;
+        const char* diagnostic;
+        /// A time, and the angle that Spine shows then.
+        std::array<double, 2> sample;
+    };
+    bool ok = true;
+    for (const Expectation& expectation : {
+             Expectation{
+                 "both control times far outside",
+                 R"([{"value": 0, "curve": [-0.2, 2, 1.4, 9]}, {"time": 1, "value": 10}])",
+                 {{0.0, 0.0, {}},
+                  {0.00001, 0.930865, {0.116703, 0.261472, 0.78758, 0.724856}},
+                  {0.99999, 8.443941, {}},
+                  {1.0, 10.0, {}}},
+                 "bezier_time_turns_back",
+                 {0.5, 4.884513}},
+             Expectation{
+                 "the same at 200 seconds, where times in 32 bits are 0.000015 apart",
+                 R"([{"time": 200, "value": 0, "curve": [199.8, 2, 201.4, 9]},
+                     {"time": 201, "value": 10}])",
+                 {{0.0, 0.0, {}},
+                  {200.0, 0.0, {}},
+                  {200.000201, 0.934074, {0.117251, 0.261648, 0.787404, 0.72479}},
+                  {200.999799, 8.442083, {}},
+                  {201.0, 10.0, {}}},
+                 "bezier_time_turns_back",
+                 {200.5, 4.884513}},
+             Expectation{
+                 "a control time outside while the time still rises all the way",
+                 R"([{"value": 10, "curve": [0.15, 4, -0.15, -40]}, {"time": 1, "value": -40}])",
+                 {{0.0, 10.0, {0.633333, 0.148514, 0.816667, 0.519798}},
+                  {0.0560942, 0.431513, {0.035106, 0.366187, 0.070213, 1.0}},
+                  {1.0, -40.0, {}}},
+                 nullptr,
+                 {0.3, -30.112168}},
+             Expectation{
+                 "a segment that is too short for a jump of its own",
+                 R"([{"value": 0, "curve": [-0.2, 2, 1.4, 9]}, {"time": 0.00003, "value": 10}])",
+                 {{0.0, 0.0, {0.0, 0.2, 1.0, 0.9}}, {0.00003, 10.0, {}}},
+                 "bezier_control_points_clamped",
+                 {0.00003, 10.0}},
+             Expectation{
+                 "a bent curve between equal values",
+                 R"([{"value": 5, "curve": [0.25, 9, 0.75, 9]}, {"time": 1, "value": 5}])",
+                 {{0.0, 5.0, {0.25, 0.666667, 0.625, 1.0}},
+                  {0.5, 8.0, {0.375, 0.0, 0.75, 0.333333}},
+                  {1.0, 5.0, {}}},
+                 nullptr,
+                 {0.25, 7.379187}}}) {
+        const std::string label = expectation.label;
+        marrow::runtime::SpineImportReport report;
+        const auto document = import_text(
+            rule_rig(
+                "",
+                "",
+                R"("bones": {"bone": {"rotate": )" + std::string(expectation.rotate) + "}}"),
+            &report);
+        if (!expect(document.has_value(), label + " should import")) {
+            ok = false;
+            continue;
+        }
+        const auto loaded = marrow::runtime::load_skeleton_data(*document);
+        ok &= expect(static_cast<bool>(loaded), label + " should give keys that load");
+        if (loaded) {
+            const auto& [time, angle] = expectation.sample;
+            ok &= expect_optional_near(
+                loaded.skeleton_data->find_animation("move")->sample_bone_rotation(
+                    loaded.skeleton_data->find_bone_index("bone").value(), time),
+                angle,
+                1e-3,
+                label + " at " + std::to_string(time) + " s");
+        }
+        ok &= expect(
+            report.diagnostics.size() == (expectation.diagnostic == nullptr ? 0U : 1U) &&
+                (expectation.diagnostic == nullptr ||
+                 report.diagnostics.front().code == expectation.diagnostic),
+            label + " should give " +
+                (expectation.diagnostic == nullptr ? "no diagnostic" : expectation.diagnostic));
+
+        const auto& keys = find_nested_member(
+                               document->root, {"animations", "move", "bones", "bone", "rotate"})
+                               ->as_array();
+        if (!expect(
+                keys.size() == expectation.keys.size(),
+                label + " should give " + std::to_string(expectation.keys.size()) + " keys")) {
+            ok = false;
+            continue;
+        }
+        for (std::size_t index = 0; index < keys.size(); ++index) {
+            const Key& expected = expectation.keys[index];
+            const std::string key_label = label + ", key " + std::to_string(index);
+            ok &= expect_near(
+                find_member(keys[index], "time")->as_number(),
+                expected.time,
+                1e-7,
+                key_label + " time");
+            ok &= expect_near(
+                find_member(keys[index], "angle")->as_number(),
+                expected.angle,
+                1e-5,
+                key_label + " angle");
+            const auto& curve = *find_member(keys[index], "curve");
+            if (expected.curve.empty()) {
+                ok &= expect(
+                    curve.is_string() &&
+                        curve.as_string() == (index + 1U == keys.size() ? "linear" : "stepped"),
+                    key_label + " should be stepped, or linear as the last one");
+                continue;
+            }
+            ok &= expect(curve.is_array(), key_label + " should have a curve");
+            for (std::size_t number = 0; curve.is_array() && number < 4U; ++number) {
+                ok &= expect_near(
+                    curve.as_array().at(number).as_number(),
+                    expected.curve[number],
+                    1e-5,
+                    key_label + " curve number " + std::to_string(number));
+            }
+        }
+    }
+
+    const auto import_translate = [&](const std::string& keys) {
+        const auto document =
+            import_text(rule_rig("", "", R"("bones": {"bone": {"translate": )" + keys + "}}"));
+        const auto loaded = marrow::runtime::load_skeleton_data(*document);
+        const auto* timeline = loaded
+            ? loaded.skeleton_data->find_animation("move")->find_translate_timeline(
+                  loaded.skeleton_data->find_bone_index("bone").value())
+            : nullptr;
+        ok &= expect(timeline != nullptr, "the two axes should load: " + keys);
+        return timeline != nullptr ? *timeline : marrow::runtime::BoneTranslateTimeline{};
+    };
+
+    // Two jumps that are less than two stepped keys apart are one: x jumps at 0.84026 and y at
+    // 0.84028, both from 30.7 to 99.2.
+    const auto close_jumps = import_translate(
+        R"([{"curve": [2.1, 20, -0.6, 95, 2.10005, 20, -0.6, 95]},
+            {"time": 1, "x": 100, "y": 100}])");
+    if (expect(close_jumps.keyframes.size() == 4U, "two jumps beside each other should be one")) {
+        const auto& before = close_jumps.keyframes[1];
+        const auto& after = close_jumps.keyframes[2];
+        ok &= expect_near(before.x, 30.7, 0.5, "x before the jump");
+        ok &= expect_near(before.y, 30.7, 0.5, "y before the jump");
+        ok &= expect_near(after.x, 99.2, 0.5, "x after the jump");
+        ok &= expect_near(after.y, 99.2, 0.5, "y after the jump");
+    } else {
+        ok = false;
+    }
+
+    // The jump of x cuts y 0.000002 before its first value. A curve in shares of so short a way
+    // is too coarse in 32 bits.
+    const auto short_way = marrow::runtime::sample_translate_timeline(
+        import_translate(
+            R"([{"time": 0.2635, "x": 14.52, "y": -46.38,
+                 "curve": [2.9012, -8.697, 0.5847, 14.015, 1.3911, -47.018, 0.3597, -46.161]},
+                {"time": 1.5037, "x": -23.55, "y": -46.38}])"),
+        0.7986);
+    ok &= expect_near(short_way.value().x, 9.836607, 1e-3, "x that jumps at its end");
+    ok &= expect_near(short_way.value().y, -46.620739, 1e-3, "y that ends close to its start");
+
+    // Every other control time of these rigs is inside its segment, or the curve can be cut there.
+    for (const auto& [path, count] : {
+             std::pair<const char*, std::ptrdiff_t>{
+                 "assets/fixtures/spine_rules/spine_rules_curves.json", 1},
+             {"assets/spine-examples/raptor/raptor-pro.json", 1},
+             {"assets/spine-examples/spineboy/spineboy-pro.json", 2}}) {
+        const auto result = marrow::runtime::import_spine_json_file(path);
+        const auto count_of = [&](std::string_view code) {
+            return std::count_if(
+                result.report.diagnostics.begin(),
+                result.report.diagnostics.end(),
+                [&](const auto& diagnostic) { return diagnostic.code == code; });
+        };
+        ok &= expect(
+            result && count_of("bezier_time_turns_back") == count &&
+                count_of("bezier_control_points_clamped") == 0,
+            std::string(path) + " should have " + std::to_string(count) +
+                " curves that jump and none that are moved");
     }
     return ok;
 }
@@ -2142,14 +2445,21 @@ bool verify_setup_pose_before_first_key() {
 bool verify_skipped_timeline_reports() {
     marrow::runtime::SpineImportReport report;
     const auto document = import_text(
-        rule_rig(
-            "",
-            "",
+        slot_rig(
+            R"json({"name": "default", "attachments": {"plain": {
+                "clip": {"type": "clipping", "end": "plain", "vertexCount": 3,
+                         "vertices": [0, 0, 1, 0, 0, 1]},
+                "wing": {"type": "mesh", "uvs": [0, 0, 1, 0, 0, 1], "triangles": [0, 1, 2],
+                         "vertices": [0, 0, 1, 0, 0, 1]}}}})json",
             R"json("bones": {
-                "bone": {"translatex": [{"value": 1}], "inherit": [{"inherit": "noScale"}]},
-                "source": {"translatex": [{"value": 1}], "rotate": [{"value": 1}]}},
-              "slots": {"slot": {"rgba": [{"color": "ffffffff"}], "attachment": [{}]}},
-              "attachments": {"default": {"slot": {"art": {"deform": [{"vertices": [1, 2]}]}}}}
+                "back": {"translatex": [{"value": 1}], "inherit": [{"inherit": "noScale"}]},
+                "front": {"translatex": [{"value": 1}], "rotate": [{"value": 1}]}},
+              "slots": {
+                "plain": {"rgb": [{"color": "ffffff"}], "alpha": [{}], "attachment": [{}]},
+                "tinted": {"rgba2": [{"light": "ffffffff", "dark": "000000"}]}},
+              "attachments": {"default": {"plain": {
+                "clip": {"deform": [{"vertices": [1, 2]}]},
+                "wing": {"deform": [{"vertices": [1, 2]}], "sequence": [{"delay": 1}]}}}}
             )json"),
         &report);
     bool ok = document.has_value();
@@ -2161,8 +2471,11 @@ bool verify_skipped_timeline_reports() {
     };
     for (const Expectation& expectation : {
              Expectation{"bone_timelines_skipped", "bones", "timelines: inherit (1), translatex (2)"},
-             Expectation{"slot_timelines_skipped", "slots", "timelines: rgba (1)"},
-             Expectation{"attachment_timelines_skipped", "attachments", "timelines: deform (1)"}}) {
+             Expectation{"slot_timelines_skipped", "slots", "timelines: alpha (1), rgb (1)"},
+             Expectation{
+                 "attachment_timelines_skipped",
+                 "attachments",
+                 "timelines: deform (1), sequence (1)"}}) {
         ok &= expect(
             diagnostics_include_fragments(
                 report,
@@ -2170,6 +2483,627 @@ bool verify_skipped_timeline_reports() {
                 expectation.code,
                 {"$.animations.move." + std::string(expectation.path), expectation.timelines}),
             std::string(expectation.code) + " should name " + expectation.timelines);
+    }
+    return ok;
+}
+
+/// Whether the import of a rig is refused with a message that has `fragment` in it.
+bool expect_refused(const std::string& rig, std::string_view fragment) {
+    const auto document = marrow::runtime::json::parse_document(rig, "<refused rig>");
+    if (!expect(static_cast<bool>(document), "the rig should be JSON")) {
+        return false;
+    }
+    const auto result = marrow::runtime::import_spine_json_document(*document.document);
+    return expect(
+        !result && result.error->format().find(fragment) != std::string::npos,
+        "an import should be refused with '" + std::string(fragment) + "'" +
+            (result ? "" : ", not with " + result.error->format()));
+}
+
+bool verify_color_keys() {
+    marrow::runtime::SpineImportReport report;
+    const auto import_keys = [&](std::string_view slot, std::string_view timelines) {
+        return import_text(
+            slot_rig(
+                R"({"name": "default"})",
+                "\"slots\": {\"" + std::string(slot) + "\": {" + std::string(timelines) + "}}"),
+            &report);
+    };
+
+    struct Expectation {
+        const char* slot;
+        const char* timeline;
+        const char* color;
+        const char* dark;
+    };
+    constexpr const char* kNoTrack = "(absent)";
+    bool ok = true;
+    for (const Expectation& expectation : {
+             Expectation{
+                 "tinted",
+                 R"("rgba": [{"time": 1, "color": "00ff00ff", "curve": "stepped"},
+                             {"time": 2, "color": "00ffff00"}])",
+                 R"([{"a":0,"b":0,"curve":"stepped","g":0,"r":1,"time":0},)"
+                 R"({"a":1,"b":0,"curve":"stepped","g":1,"r":0,"time":1},)"
+                 R"({"a":0,"b":1,"curve":"linear","g":1,"r":0,"time":2}])",
+                 kNoTrack},
+             Expectation{
+                 "tinted",
+                 R"("rgb": [{"color": "00ff00", "curve": [0.25, 0, 0.75, 0, 0.25, 1, 0.75, 1,
+                                                          0.25, 0, 0.75, 1]},
+                            {"time": 1, "color": "00ffff"}])",
+                 R"([{"a":0,"b":0,"curve":[0.25,0,0.75,1],"g":1,"r":0,"time":0},)"
+                 R"({"a":0,"b":1,"curve":"linear","g":1,"r":0,"time":1}])",
+                 kNoTrack},
+             Expectation{
+                 "tinted",
+                 R"("alpha": [{"curve": [0.25, 0, 0.75, 1]}, {"time": 1, "value": 1}])",
+                 R"([{"a":0,"b":0,"curve":[0.25,0,0.75,1],"g":0,"r":1,"time":0},)"
+                 R"({"a":1,"b":0,"curve":"linear","g":0,"r":1,"time":1}])",
+                 kNoTrack},
+             Expectation{
+                 "plain",
+                 R"("alpha": [{}])",
+                 R"([{"a":0,"b":0,"curve":"linear","g":0,"r":1,"time":0}])",
+                 kNoTrack},
+             // The light and the dark color have a curve of their own.
+             Expectation{
+                 "tinted",
+                 R"("rgba2": [{"light": "000000ff", "dark": "000000",
+                               "curve": [0.25, 0, 0.75, 1, 0.25, 0, 0.75, 1, 0.25, 0, 0.75, 1,
+                                         0, 1, 1, 1, 0.5, 0, 0.5, 1, 0.5, 0, 0.5, 1,
+                                         0.5, 0, 0.5, 1]},
+                              {"time": 1, "light": "ffffffff", "dark": "ffffff"}])",
+                 R"([{"a":1,"b":0,"curve":[0.25,0,0.75,1],"g":0,"r":0,"time":0},)"
+                 R"({"a":1,"b":1,"curve":"linear","g":1,"r":1,"time":1}])",
+                 R"([{"b":0,"curve":[0.5,0,0.5,1],"g":0,"r":0,"time":0},)"
+                 R"({"b":1,"curve":"linear","g":1,"r":1,"time":1}])"},
+             Expectation{
+                 "tinted",
+                 R"("rgb2": [{"time": 1, "light": "00ff00", "dark": "ff0000",
+                              "curve": [1.25, 0, 1.75, 1, 1.25, 1, 1.75, 1, 1.25, 0, 1.75, 0,
+                                        1.5, 1, 1.5, 1, 1.5, 0, 1.5, 1, 1.5, 0, 1.5, 0]},
+                             {"time": 2, "light": "ffff00", "dark": "ffff00"}])",
+                 R"([{"a":0,"b":0,"curve":"stepped","g":0,"r":1,"time":0},)"
+                 R"({"a":0,"b":0,"curve":[0.25,0,0.75,1],"g":1,"r":0,"time":1},)"
+                 R"({"a":0,"b":0,"curve":"linear","g":1,"r":1,"time":2}])",
+                 R"([{"b":1,"curve":"stepped","g":0,"r":0,"time":0},)"
+                 R"({"b":0,"curve":[0.5,0,0.5,1],"g":0,"r":1,"time":1},)"
+                 R"({"b":0,"curve":"linear","g":1,"r":1,"time":2}])"},
+             // Spine 3 has one curve for a key, up to 3.7 as an array.
+             Expectation{
+                 "tinted",
+                 R"("color": [{"color": "00ff00ff", "curve": 0.25, "c3": 0.75},
+                              {"time": 1, "color": "ff00ff00"}])",
+                 R"([{"a":1,"b":0,"curve":[0.25,0,0.75,1],"g":1,"r":0,"time":0},)"
+                 R"({"a":0,"b":1,"curve":"linear","g":0,"r":1,"time":1}])",
+                 kNoTrack},
+             Expectation{
+                 "tinted",
+                 R"("twoColor": [{"light": "00ff00ff", "dark": "ff0000",
+                                  "curve": [0.25, 0, 0.75, 1]},
+                                 {"time": 1, "light": "ff00ff00", "dark": "00ff00"}])",
+                 R"([{"a":1,"b":0,"curve":[0.25,0,0.75,1],"g":1,"r":0,"time":0},)"
+                 R"({"a":0,"b":1,"curve":"linear","g":0,"r":1,"time":1}])",
+                 R"([{"b":0,"curve":[0.25,0,0.75,1],"g":0,"r":1,"time":0},)"
+                 R"({"b":0,"curve":"linear","g":1,"r":0,"time":1}])"}}) {
+        const auto document = import_keys(expectation.slot, expectation.timeline);
+        if (!expect(document.has_value(), "color keys should import")) {
+            ok = false;
+            continue;
+        }
+        const std::string label = "the track of " + std::string(expectation.timeline);
+        const auto expect_track = [&](const char* member, const char* expected) {
+            return expect_json(
+                find_nested_member(
+                    document->root, {"animations", "move", "slots", expectation.slot, member}),
+                expected,
+                std::string(member) + ", " + label);
+        };
+        ok &= expect_track("color", expectation.color);
+        ok &= expect_track("dark", expectation.dark);
+        ok &= expect(report.diagnostics.empty(), label + " should import without a diagnostic");
+    }
+
+    const auto nothing = import_keys("tinted", R"("rgba2": [])");
+    ok &= expect(
+        nothing.has_value() &&
+            find_nested_member(nothing->root, {"animations", "move", "slots"}) == nullptr,
+        "a color timeline without keys should give no track");
+
+    const auto undarkened =
+        import_keys("plain", R"("rgba2": [{"light": "00ff00ff", "dark": "ff0000"}])");
+    ok &= expect(
+        undarkened.has_value() && report.diagnostics.size() == 1U &&
+            diagnostics_include_fragments(
+                report,
+                marrow::runtime::SpineImportDiagnosticSeverity::Unsupported,
+                "two_color_timeline_unsupported",
+                {"$.animations.move.slots.plain.rgba2", "no dark color"}),
+        "dark keys of a slot without a dark color should be reported");
+    ok &= undarkened.has_value() &&
+        expect_json(
+              find_nested_member(undarkened->root, {"animations", "move", "slots", "plain"}),
+              R"({"color":[{"a":1,"b":0,"curve":"linear","g":1,"r":0,"time":0}]})",
+              "a slot without a dark color should take the light keys");
+
+    const auto refused = [](std::string_view timeline, std::string_view fragment) {
+        return expect_refused(
+            slot_rig(
+                R"({"name": "default"})",
+                "\"slots\": {\"tinted\": {" + std::string(timeline) + "}}"),
+            fragment);
+    };
+    ok &= refused(R"("rgba": [{"color": "green"}])", "tinted.rgba[0].color");
+    ok &= refused(R"("rgba2": [{"light": "ffffffff"}])", "tinted.rgba2[0].dark");
+    ok &= refused(R"("alpha": [{"time": 1}, {"time": 1}])", "tinted.alpha[1].time");
+    return ok;
+}
+
+/// A mesh in the shape of a triangle, or of a square when it has four vertices.
+std::string mesh_of(int vertex_count) {
+    return vertex_count == 3
+        ? R"({"type": "mesh", "uvs": [0, 0, 1, 0, 0, 1], "triangles": [0, 1, 2],
+              "vertices": [0, 0, 8, 0, 0, 8]})"
+        : R"({"type": "mesh", "uvs": [0, 1, 1, 1, 1, 0, 0, 0], "triangles": [0, 1, 2, 2, 3, 0],
+              "vertices": [0, 0, 8, 0, 8, 8, 0, 8]})";
+}
+
+bool verify_deform_keys() {
+    marrow::runtime::SpineImportReport report;
+    const auto skin_with = [](std::string_view attachments) {
+        return "{\"name\": \"default\", \"attachments\": {\"plain\": {" +
+            std::string(attachments) + "}}}";
+    };
+    const std::string wing = "\"wing\": " + mesh_of(3);
+    constexpr const char* kKeys = R"([{"time": 1, "offset": 3, "vertices": [4, 2],
+        "curve": [1.25, 0, 1.75, 1]}, {"time": 2}])";
+    constexpr const char* kTrack =
+        R"([{"curve":"stepped","time":0,"vertices":[0,0,0,0,0,0]},)"
+        R"({"curve":[0.25,0,0.75,1],"time":1,"vertices":[0,0,0,4,2,0]},)"
+        R"({"curve":"linear","time":2,"vertices":[0,0,0,0,0,0]}])";
+
+    bool ok = true;
+    for (const std::string& timelines :
+         {R"("attachments": {"default": {"plain": {"wing": {"deform": )" + std::string(kKeys) + "}}}}",
+          // Up to Spine 4.0.
+          R"("deform": {"default": {"plain": {"wing": )" + std::string(kKeys) + "}}}"}) {
+        const auto document = import_text(slot_rig(skin_with(wing), timelines), &report);
+        ok &= expect(
+            document.has_value() && report.diagnostics.empty(),
+            "deform keys should import without a diagnostic");
+        ok &= document.has_value() &&
+            expect_json(
+                  find_nested_member(document->root, {"animations", "move", "deform"}),
+                  "{\"plain\":{\"wing\":" + std::string(kTrack) + "}}",
+                  "a deform key should name every vertex, and the setup shape hold until the first");
+    }
+
+    // One vertex on the bones `front` and `back`, which point against each other, one with five
+    // influences, of which Marrow keeps four, and one on `back` alone.
+    const auto weighted = import_text(
+        slot_rig(
+            skin_with(R"("wing": {"type": "mesh", "uvs": [0, 0, 1, 0, 0, 1],
+                "triangles": [0, 1, 2], "vertices": [
+                    2, 1, 0, 0, 0.5, 2, 0, 0, 0.5,
+                    5, 0, 8, 0, 0.25, 1, 8, 0, 0.25, 0, 8, 0, 0.125, 1, 8, 0, 0.125, 0, 8, 0, 0.0625,
+                    1, 2, 0, 8, 1]})"),
+            R"("attachments": {"default": {"plain": {"wing": {"deform": [{"vertices": [
+                4, 2, 2, 6,
+                3, 6, 3, 6, 6, 12, 6, 12, 900, 900,
+                5, 7]}]}}}})"),
+        &report);
+    const auto* weighted_offsets = weighted.has_value()
+        ? find_nested_member(weighted->root, {"animations", "move", "deform", "plain", "wing"})
+        : nullptr;
+    if (expect(weighted_offsets != nullptr, "deform keys of a weighted mesh should import")) {
+        const auto& offsets = find_nested_member(weighted_offsets->as_array().front(), {"vertices"})
+                                  ->as_array();
+        const std::array<double, 6> expected{3.0, 4.0, 4.0, 8.0, 5.0, 7.0};
+        ok &= expect(offsets.size() == expected.size(), "every vertex should have one offset");
+        for (std::size_t index = 0; index < std::min(offsets.size(), expected.size()); ++index) {
+            ok &= expect_near(
+                offsets[index].as_number(),
+                expected[index],
+                1e-9,
+                "number " + std::to_string(index) + " of the offsets of a weighted mesh");
+        }
+        double kept_weight = 0.0;
+        for (const auto& influence :
+             find_nested_member(
+                 weighted->root, {"skins", "default", "attachments", "plain", "wing", "weights"})
+                 ->as_array()[1]
+                 .as_array()) {
+            kept_weight += find_nested_member(influence, {"weight"})->as_number();
+        }
+        ok &= expect_near(kept_weight, 1.0, 1e-9, "the weights that a vertex keeps");
+    } else {
+        ok = false;
+    }
+
+    const auto refused = [&](std::string_view timelines, std::string_view fragment) {
+        return expect_refused(
+            slot_rig(
+                skin_with(wing),
+                R"("attachments": {"default": {"plain": {)" + std::string(timelines) + "}}}"),
+            fragment);
+    };
+    ok &= refused(
+        R"("wing": {"deform": [{"offset": 5, "vertices": [1, 2]}]})",
+        "plain.wing.deform[0]: deform keys must stay within the vertices of their mesh");
+    ok &= refused(R"("wing": {"deform": [{"offset": -1, "vertices": [1]}]})", "plain.wing.deform[0]");
+    ok &= refused(R"("wing": {"deform": [{"time": 1}, {"time": 1}]})", "plain.wing.deform[1].time");
+    ok &= refused(R"("fin": {"deform": [{}]})", "unknown attachment 'fin'");
+    return ok;
+}
+
+/// Marrow has one deform track for a slot and an attachment name, Spine one for each skin.
+bool verify_deform_keys_of_skins() {
+    const auto skin = [](const char* name, const std::string& wing) {
+        return std::string(name[0] == 'a' ? "" : ", ") + "{\"name\": \"" + name +
+            "\", \"attachments\": {\"plain\": {\"wing\": " + wing + "}}}";
+    };
+    const auto keys = [](const char* name, const char* attachment = "wing") {
+        return "\"" + std::string(name) + "\": {\"plain\": {\"" + attachment +
+            R"(": {"deform": [{"vertices": [1, 2]}]}}})";
+    };
+    const std::string region = R"({"x": 1, "rotation": 90, "width": 8, "height": 4})";
+    const std::string linked = R"({"type": "linkedmesh", "skin": "a", "parent": "wing"})";
+    const std::string separate =
+        R"({"type": "linkedmesh", "skin": "a", "parent": "wing", "timelines": false})";
+
+    struct Expectation {
+        const char* label;
+        std::string skins;
+        std::string timelines;
+        /// The skins whose attachment moves.
+        std::set<std::string> moving;
+        std::size_t ambiguous;
+    };
+    bool ok = true;
+    for (const Expectation& expectation : {
+             Expectation{
+                 "a mesh and a region",
+                 skin("a", region) + skin("b", mesh_of(3)),
+                 keys("b"),
+                 {"b"},
+                 0U},
+             Expectation{
+                 "a square mesh and a region",
+                 skin("a", region) + skin("b", mesh_of(4)),
+                 keys("b"),
+                 {"b"},
+                 0U},
+             Expectation{
+                 "meshes of different size",
+                 skin("a", mesh_of(4)) + skin("b", mesh_of(3)),
+                 keys("b"),
+                 {"b"},
+                 0U},
+             Expectation{
+                 "meshes of the same size",
+                 skin("a", mesh_of(3)) + skin("b", mesh_of(3)),
+                 keys("b"),
+                 {},
+                 1U},
+             Expectation{
+                 "meshes with keys of their own",
+                 skin("a", mesh_of(4)) + skin("b", mesh_of(3)),
+                 keys("a") + ", " + keys("b"),
+                 {},
+                 2U},
+             Expectation{
+                 "a linked mesh that shares the keys",
+                 skin("a", mesh_of(3)) + skin("b", linked),
+                 keys("a"),
+                 {"a", "b"},
+                 0U},
+             Expectation{
+                 "a linked mesh that does not share the keys",
+                 skin("a", mesh_of(3)) + skin("b", separate),
+                 keys("a"),
+                 {},
+                 1U}}) {
+        const auto document = marrow::runtime::json::parse_document(
+            slot_rig(expectation.skins, "\"attachments\": {" + expectation.timelines + "}"),
+            "<skins>");
+        if (!expect(static_cast<bool>(document), "the rig should be JSON")) {
+            return false;
+        }
+        const auto result = marrow::runtime::import_spine_json_document(*document.document);
+        const auto loaded = result
+            ? marrow::runtime::load_skeleton_data(*result.document)
+            : marrow::runtime::SkeletonDataResult{};
+        if (!expect(
+                static_cast<bool>(loaded), std::string(expectation.label) + " should import")) {
+            ok = false;
+            continue;
+        }
+        const auto ambiguous = std::count_if(
+            result.report.diagnostics.begin(),
+            result.report.diagnostics.end(),
+            [](const auto& diagnostic) {
+                return diagnostic.code == "deform_track_ambiguous_across_skins";
+            });
+        ok &= expect(
+            static_cast<std::size_t>(ambiguous) == expectation.ambiguous &&
+                result.report.diagnostics.size() == expectation.ambiguous,
+            std::string(expectation.label) + " should leave out " +
+                std::to_string(expectation.ambiguous) + " timelines");
+
+        const auto& data = *loaded.skeleton_data;
+        const std::size_t slot = data.find_slot_index("plain").value();
+        marrow::runtime::Skeleton skeleton(loaded.skeleton_data);
+        for (const std::string name : {"a", "b"}) {
+            skeleton.set_skin(name);
+            skeleton.set_to_setup_pose();
+            skeleton.update_world_transforms();
+            const auto still = skeleton.evaluate_current_mesh_attachment(slot);
+            skeleton.apply_animation(*data.find_animation("move"), 0.0);
+            const auto posed = skeleton.evaluate_current_mesh_attachment(slot);
+            if (!expect(
+                    still.has_value() && posed.has_value(),
+                    "skin " + name + " should have a mesh")) {
+                return false;
+            }
+            const bool moves = expectation.moving.count(name) != 0U;
+            const double off_x =
+                posed->vertices.front().x - still->vertices.front().x - (moves ? 1.0 : 0.0);
+            const double off_y =
+                posed->vertices.front().y - still->vertices.front().y - (moves ? 2.0 : 0.0);
+            ok &= expect(
+                std::hypot(off_x, off_y) <= 1e-6,
+                std::string(expectation.label) + ": the attachment of skin " + name + " should " +
+                    (moves ? "move" : "stay"));
+        }
+    }
+
+    // A linked mesh with another name can have keys of its own; one that shares the keys of its
+    // parent has none that Spine would show.
+    marrow::runtime::SpineImportReport report;
+    const auto document = import_text(
+        slot_rig(
+            skin("a", mesh_of(3)) + R"(, {"name": "b", "attachments": {"plain": {"fin": )" +
+                separate + ", \"tail\": " + linked + "}}}",
+            "\"attachments\": {" + keys("b", "fin").substr(0, keys("b", "fin").size() - 2U) +
+                R"(, "tail": {"deform": [{"vertices": [3, 4]}]}}}})"),
+        &report);
+    ok &= document.has_value() &&
+        expect_json(
+              find_nested_member(document->root, {"animations", "move", "deform"}),
+              R"({"plain":{"fin":[{"curve":"linear","time":0,"vertices":[1,2,0,0,0,0]}]}})",
+              "a linked mesh should keep the keys that it does not share");
+    ok &= expect(
+        report.diagnostics.size() == 1U &&
+            diagnostics_include_fragments(
+                report,
+                marrow::runtime::SpineImportDiagnosticSeverity::Unsupported,
+                "attachment_timelines_skipped",
+                {"deform (1)"}),
+        "keys of a linked mesh that takes those of its parent should be reported");
+    return ok;
+}
+
+std::shared_ptr<const marrow::runtime::SkeletonData> import_rig(
+    const std::filesystem::path& path) {
+    const auto import_result = marrow::runtime::import_spine_json_file(path);
+    if (!import_result) {
+        std::cerr << import_result.error->format() << '\n';
+        return nullptr;
+    }
+    const auto load_result = marrow::runtime::load_skeleton_data(*import_result.document);
+    if (!load_result) {
+        std::cerr << load_result.error->format() << '\n';
+        return nullptr;
+    }
+    return load_result.skeleton_data;
+}
+
+/// The farthest that the bones of a pose are from where Spine has them.
+struct PoseError {
+    double origin{0.0};
+    double axes{0.0};
+    std::string bone;
+
+    /// `numbers` holds a, b, c, d, x, y of the bone from `first` on.
+    void add(
+        const std::string& name,
+        const marrow::runtime::BoneWorldTransform& actual,
+        const marrow::runtime::json::Value::Array& numbers,
+        std::size_t first) {
+        const auto number = [&](std::size_t index) {
+            return numbers.at(first + index).as_number();
+        };
+        const double distance =
+            std::hypot(actual.world_x - number(4U), actual.world_y - number(5U));
+        if (bone.empty() || distance > origin) {
+            origin = distance;
+            bone = name;
+        }
+        axes = std::max(
+            {axes,
+             std::abs(actual.a - number(0U)),
+             std::abs(actual.b - number(1U)),
+             std::abs(actual.c - number(2U)),
+             std::abs(actual.d - number(3U))});
+    }
+};
+
+/// Poses the rig from its setup pose; a pose without an animation name is the setup pose.
+std::vector<marrow::runtime::BoneWorldTransform> pose_rig(
+    marrow::runtime::Skeleton* skeleton,
+    const marrow::runtime::json::Value& pose) {
+    const std::string& animation =
+        marrow::runtime::json::find_member(pose, "animation")->as_string();
+    skeleton->set_to_setup_pose();
+    if (!animation.empty()) {
+        skeleton->apply_animation(
+            *skeleton->data()->find_animation(animation),
+            marrow::runtime::json::find_member(pose, "time")->as_number());
+    }
+    skeleton->update_world_transforms();
+    return skeleton->bone_world_transforms().materialize();
+}
+
+std::string pose_label(const marrow::runtime::json::Value& pose) {
+    const std::string& animation =
+        marrow::runtime::json::find_member(pose, "animation")->as_string();
+    if (animation.empty()) {
+        return "the setup pose";
+    }
+    std::ostringstream label;
+    label << animation << " at " << marrow::runtime::json::find_member(pose, "time")->as_number();
+    return label.str();
+}
+
+bool verify_rule_rig(const std::string& kind) {
+    const std::string name = "spine_rules_" + kind;
+    const auto data = import_rig("assets/fixtures/spine_rules/" + name + ".json");
+    const auto expected = marrow::runtime::json::load_document(
+        "assets/fixtures/spine_rules/spine_rules_expected.json");
+    if (!expect(data != nullptr && expected, name + " should import")) {
+        return false;
+    }
+
+    marrow::runtime::Skeleton skeleton(data);
+    bool ok = true;
+    for (const auto& pose :
+         marrow::runtime::json::find_member(expected.document->root, name)->as_array()) {
+        const auto world = pose_rig(&skeleton, pose);
+        PoseError error;
+        for (const auto& [bone, numbers] :
+             marrow::runtime::json::find_member(pose, "bones")->as_object()) {
+            error.add(
+                bone, world[data->find_bone_index(bone).value()], numbers.as_array(), 0U);
+        }
+        ok &= expect(
+            error.origin <= 0.02 && error.axes <= 0.002,
+            name + ", " + pose_label(pose) + ": '" + error.bone + "' is " +
+                std::to_string(error.origin) + " units off, the axes " +
+                std::to_string(error.axes));
+    }
+    return ok;
+}
+
+/// The colors and the vertex offsets of the slots.
+bool verify_rule_slots() {
+    using marrow::runtime::json::find_member;
+    const std::string name = "spine_rules_slots";
+    const auto data = import_rig("assets/fixtures/spine_rules/" + name + ".json");
+    const auto expected = marrow::runtime::json::load_document(
+        "assets/fixtures/spine_rules/spine_rules_expected.json");
+    if (!expect(data != nullptr && expected, name + " should import")) {
+        return false;
+    }
+
+    bool ok = true;
+    const auto expect_numbers = [&](const std::string& label,
+                                    const std::vector<double>& actual,
+                                    const marrow::runtime::json::Value& numbers) {
+        bool same = actual.size() == numbers.as_array().size();
+        for (std::size_t index = 0; same && index < actual.size(); ++index) {
+            same = std::abs(actual[index] - numbers.as_array()[index].as_number()) <= 1e-5;
+        }
+        ok &= expect(
+            same,
+            label + " should be " + marrow::runtime::json::serialize_compact(numbers));
+    };
+    marrow::runtime::Skeleton skeleton(data);
+    const auto& poses = *find_member(expected.document->root, name);
+    for (const auto& pose : find_member(poses, "colors")->as_array()) {
+        pose_rig(&skeleton, pose);
+        for (const auto& [slot, colors] : find_member(pose, "slots")->as_object()) {
+            const std::string label = slot + ", " + pose_label(pose);
+            const auto& state = skeleton.slot_states()[data->find_slot_index(slot).value()];
+            const auto& color = state.color;
+            expect_numbers(
+                "the color of " + label,
+                {color.r, color.g, color.b, color.a},
+                *find_member(colors, "color"));
+            const auto* dark = find_member(colors, "dark");
+            ok &= expect(
+                state.dark_color.has_value() == (dark != nullptr),
+                label + ": a dark color belongs to the slots that have one in the setup pose");
+            if (dark != nullptr && state.dark_color.has_value()) {
+                expect_numbers(
+                    "the dark color of " + label,
+                    {state.dark_color->r, state.dark_color->g, state.dark_color->b},
+                    *dark);
+            }
+        }
+    }
+    for (const auto& pose : find_member(poses, "deform")->as_array()) {
+        pose_rig(&skeleton, pose);
+        for (const auto& [slot, offsets] : find_member(pose, "slots")->as_object()) {
+            expect_numbers(
+                "the vertex offsets of " + slot + ", " + pose_label(pose),
+                skeleton.mesh_deform_states()[data->find_slot_index(slot).value()].vertex_offsets,
+                offsets);
+        }
+    }
+    return ok;
+}
+
+bool verify_example_poses() {
+    struct Expectation {
+        const char* name;
+        std::size_t right;
+    };
+    const auto expected =
+        marrow::runtime::json::load_document("assets/spine-examples/expected_poses.json");
+    if (!expect(static_cast<bool>(expected), "the expected poses should load")) {
+        return false;
+    }
+
+    bool ok = true;
+    for (const Expectation& expectation : {
+             Expectation{"goblins", 9U},
+             Expectation{"owl", 49U},
+             Expectation{"raptor", 41U},
+             Expectation{"spineboy", 89U},
+             Expectation{"tank", 17U}}) {
+        const std::string name = expectation.name;
+        const auto data = import_rig("assets/spine-examples/" + name + "/" + name + "-pro.json");
+        if (!expect(data != nullptr, name + " should import")) {
+            ok = false;
+            continue;
+        }
+        const auto& example = *marrow::runtime::json::find_member(expected.document->root, name);
+        const auto& bones = marrow::runtime::json::find_member(example, "bones")->as_array();
+        std::set<std::string> skipped;
+        for (const auto& bone :
+             marrow::runtime::json::find_member(example, "skipped")->as_array()) {
+            skipped.insert(bone.as_string());
+        }
+        const auto& poses = marrow::runtime::json::find_member(example, "poses")->as_array();
+
+        marrow::runtime::Skeleton skeleton(data);
+        std::size_t right = 0U;
+        PoseError farthest;
+        std::string farthest_pose;
+        for (const auto& pose : poses) {
+            const auto world = pose_rig(&skeleton, pose);
+            const auto& numbers = marrow::runtime::json::find_member(pose, "world")->as_array();
+            PoseError error;
+            for (std::size_t index = 0; index < bones.size(); ++index) {
+                const std::string& bone = bones[index].as_string();
+                if (skipped.count(bone) == 0U) {
+                    error.add(
+                        bone, world[data->find_bone_index(bone).value()], numbers, index * 6U);
+                }
+            }
+            right += error.origin <= 0.5 && error.axes <= 0.02 ? 1U : 0U;
+            if (farthest.bone.empty() || error.origin > farthest.origin) {
+                farthest = error;
+                farthest_pose = pose_label(pose);
+            }
+        }
+        std::cout << name << ": " << right << " of " << poses.size()
+                  << " poses right; farthest bone '" << farthest.bone << "', " << farthest.origin
+                  << " units, in " << farthest_pose << '\n';
+        ok &= expect(
+            right >= expectation.right,
+            name + " should have " + std::to_string(expectation.right) + " poses right");
     }
     return ok;
 }
@@ -2378,6 +3312,7 @@ int main(int argc, char** argv) {
     ok &= verify_constraint_order(*spine_document.document);
     ok &= verify_curve_regression_fixture();
     ok &= verify_curve_times();
+    ok &= verify_cut_curves();
     ok &= verify_setup_pose_before_first_key();
     ok &= verify_skipped_timeline_reports();
     ok &= verify_atlas_rotation();
@@ -2387,6 +3322,15 @@ int main(int argc, char** argv) {
     ok &= verify_best_n_pruning_real_assets();
     ok &= verify_tank_weighted_clipping_import();
     ok &= verify_real_asset_constraint_timeline_warnings();
+    ok &= verify_constraint_keys();
+    ok &= verify_color_keys();
+    ok &= verify_deform_keys();
+    ok &= verify_deform_keys_of_skins();
+    ok &= verify_rule_rig("ik");
+    ok &= verify_rule_rig("transform");
+    ok &= verify_rule_rig("curves");
+    ok &= verify_rule_slots();
+    ok &= verify_example_poses();
     if (!ok) {
         return 1;
     }

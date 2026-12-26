@@ -15,6 +15,10 @@ void apply_animation_edits(runtime::json::Value* root, const std::vector<Animati
 void apply_constraint_lifecycle_operations(
     runtime::json::Value* root, const std::vector<ConstraintLifecycleOperation>& operations);
 
+/// Renames or removes the track that one animation has for the operation's constraint.
+void apply_constraint_lifecycle_to_animation(
+    runtime::json::Value* animation, const ConstraintLifecycleOperation& operation);
+
 // Parse only: no asset I/O. Non-null output is replaced only on success.
 std::optional<runtime::json::LoadError> parse_project_document(
     const runtime::json::Document& document, ProjectData* project_out);

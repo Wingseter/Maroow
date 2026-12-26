@@ -202,20 +202,19 @@ std::string unknown_name(
     const std::string& path,
     std::string_view command) {
     for (const auto& [name, unused] : object.as_object()) {
+        if (properties.find(name) != properties.end()) {
+            continue;
+        }
         if (name == "dry_run") {
             return (path.empty() ? "" : path + ": ") +
                 "Use --dry-run instead of a dry_run argument.";
         }
-        if (properties.find(name) == properties.end()) {
-            std::vector<std::string> accepted;
-            for (const auto& [accepted_name, unused_schema] : properties) {
-                if (accepted_name != "dry_run") {
-                    accepted.push_back(accepted_name);
-                }
-            }
-            return (path.empty() ? std::string(command) : path) + " takes no argument '" + name +
-                "'; it takes " + (accepted.empty() ? "none" : joined(accepted, ", ")) + ".";
+        std::vector<std::string> accepted;
+        for (const auto& [accepted_name, unused_schema] : properties) {
+            accepted.push_back(accepted_name);
         }
+        return (path.empty() ? std::string(command) : path) + " takes no argument '" + name +
+            "'; it takes " + (accepted.empty() ? "none" : joined(accepted, ", ")) + ".";
     }
     return {};
 }
@@ -330,7 +329,8 @@ std::string problem_in(
         return problem_in_forms(value, schema, path, command);
     }
     if (!has_type(value, schema) || !fits_limits(value, schema)) {
-        return path + " must be " + expected_text(schema) + ", not " + shown(value) + ".";
+        return (path.empty() ? "The arguments of " + std::string(command) : path) + " must be " +
+            expected_text(schema) + ", not " + shown(value) + ".";
     }
     if (value.is_object()) {
         return problem_in_object(value, schema, path, command);
@@ -342,6 +342,13 @@ std::string problem_in(
 }
 
 } // namespace
+
+std::string value_problem(
+    const json::Value& value,
+    const json::Value& schema,
+    std::string_view name) {
+    return problem_in(value, schema, {}, name);
+}
 
 std::string arguments_problem(std::string_view command, const json::Value& args) {
     // The help of `run` describes its file, which may be a bare array.

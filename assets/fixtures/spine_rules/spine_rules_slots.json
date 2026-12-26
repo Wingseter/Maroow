@@ -1,0 +1,254 @@
+{
+ "skeleton": {
+  "hash": "rules",
+  "spine": "4.2.22",
+  "x": -300,
+  "y": -100,
+  "width": 600,
+  "height": 500
+ },
+ "bones": [
+  {
+   "name": "root"
+  },
+  {
+   "name": "b1",
+   "parent": "root"
+  },
+  {
+   "name": "b2",
+   "parent": "root",
+   "x": 100,
+   "y": 0,
+   "rotation": 90
+  }
+ ],
+ "slots": [
+  {
+   "name": "tint",
+   "bone": "root",
+   "dark": "000000"
+  },
+  {
+   "name": "plain",
+   "bone": "root",
+   "color": "ff8040ff"
+  },
+  {
+   "name": "rgbonly",
+   "bone": "root",
+   "color": "ffffff80"
+  },
+  {
+   "name": "alphaonly",
+   "bone": "root",
+   "color": "204060ff"
+  },
+  {
+   "name": "m-plain",
+   "bone": "b1",
+   "attachment": "tri"
+  },
+  {
+   "name": "m-weighted",
+   "bone": "b1",
+   "attachment": "quad"
+  }
+ ],
+ "skins": [
+  {
+   "name": "default",
+   "attachments": {
+    "m-plain": {
+     "tri": {
+      "type": "mesh",
+      "uvs": [
+       0,
+       0,
+       1,
+       0,
+       0,
+       1
+      ],
+      "triangles": [
+       0,
+       1,
+       2
+      ],
+      "vertices": [
+       0,
+       0,
+       100,
+       0,
+       0,
+       100
+      ],
+      "hull": 3,
+      "width": 100,
+      "height": 100
+     }
+    },
+    "m-weighted": {
+     "quad": {
+      "type": "mesh",
+      "uvs": [
+       0,
+       1,
+       1,
+       1,
+       1,
+       0,
+       0,
+       0
+      ],
+      "triangles": [
+       0,
+       1,
+       2,
+       2,
+       3,
+       0
+      ],
+      "vertices": [
+       1,
+       1,
+       0,
+       0,
+       1.0,
+       2,
+       1,
+       100,
+       0,
+       0.5,
+       2,
+       0,
+       0,
+       0.5,
+       2,
+       1,
+       100,
+       100,
+       0.25,
+       2,
+       100,
+       0,
+       0.75,
+       2,
+       1,
+       0,
+       100,
+       0.75,
+       2,
+       100,
+       100,
+       0.25
+      ],
+      "hull": 4,
+      "width": 100,
+      "height": 100
+     }
+    }
+   }
+  }
+ ],
+ "animations": {
+  "colors": {
+   "slots": {
+    "tint": {
+     "rgba2": [
+      {
+       "light": "ffffffff",
+       "dark": "000000"
+      },
+      {
+       "time": 1,
+       "light": "ff000080",
+       "dark": "804020"
+      }
+     ]
+    },
+    "plain": {
+     "rgba": [
+      {
+       "time": 0.5,
+       "color": "ff8040ff"
+      },
+      {
+       "time": 1,
+       "color": "00000000"
+      }
+     ]
+    },
+    "rgbonly": {
+     "rgb": [
+      {
+       "color": "ffffff"
+      },
+      {
+       "time": 1,
+       "color": "000000"
+      }
+     ]
+    },
+    "alphaonly": {
+     "alpha": [
+      {
+       "value": 1
+      },
+      {
+       "time": 1,
+       "value": 0
+      }
+     ]
+    }
+   }
+  },
+  "deform": {
+   "attachments": {
+    "default": {
+     "m-plain": {
+      "tri": {
+       "deform": [
+        {},
+        {
+         "time": 1,
+         "offset": 2,
+         "vertices": [
+          10,
+          5
+         ]
+        }
+       ]
+      }
+     },
+     "m-weighted": {
+      "quad": {
+       "deform": [
+        {},
+        {
+         "time": 1,
+         "vertices": [
+          10,
+          0,
+          0,
+          10,
+          4,
+          0,
+          -6,
+          2,
+          3,
+          3,
+          1,
+          1,
+          -2,
+          8
+         ]
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+}

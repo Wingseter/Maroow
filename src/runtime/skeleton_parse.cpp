@@ -239,6 +239,20 @@ double mix_scalar(double current, double target, double mix) {
     return current + ((target - current) * clamp_mix(mix));
 }
 
+std::optional<SlotColor> mix_dark_color(
+    const std::optional<SlotColor>& current,
+    const std::optional<SlotColor>& target,
+    double mix) {
+    if (!current.has_value() || !target.has_value()) {
+        return target;
+    }
+    return SlotColor{
+        mix_scalar(current->r, target->r, mix),
+        mix_scalar(current->g, target->g, mix),
+        mix_scalar(current->b, target->b, mix),
+        mix_scalar(current->a, target->a, mix)};
+}
+
 BoneWorldTransform identity_world_transform() {
     return BoneWorldTransform{};
 }
@@ -308,6 +322,85 @@ BoneWorldTransform root_world_transform(
     return world_transform;
 }
 
+namespace {
+
+/// The x axis (a, c) and the y axis (b, d).
+struct Axes {
+    double a;
+    double b;
+    double c;
+    double d;
+};
+
+/// The axes that `noRotationOrReflection` bones get from their parent. Such a bone is turned back
+/// by the parent's rotation. The scale of the skeleton is left out.
+Axes unrotated_parent_axes(
+    const BoneWorldTransform& parent,
+    double skeleton_scale_x,
+    double skeleton_scale_y,
+    double* parent_rotation_out) {
+    const double pa = parent.a / skeleton_scale_x;
+    const double pc = parent.c / skeleton_scale_y;
+    const double pb = parent.b;
+    const double pd = parent.d;
+    const double length_squared = (pa * pa) + (pc * pc);
+    if (length_squared > 1e-4) {
+        const double scale =
+            std::abs(pa * pd / skeleton_scale_y - pb / skeleton_scale_x * pc) / length_squared;
+        *parent_rotation_out = radians_to_degrees(std::atan2(pc, pa));
+        return {pa, -(pc * scale), pc, pa * scale};
+    }
+    *parent_rotation_out = 90.0 - radians_to_degrees(std::atan2(pd, pb));
+    return {0.0, -pb, 0.0, pd};
+}
+
+/// The axes that `noScale` and `noScaleOrReflection` bones get from their parent: the direction in
+/// which it shows their rotation, and the one square to it. The scale of the skeleton is left out.
+Axes unscaled_parent_axes(
+    const BoneWorldTransform& parent,
+    BoneInherit inherit,
+    double rotation,
+    double skeleton_scale_x,
+    double skeleton_scale_y) {
+    const double cos_rotation = std::cos(degrees_to_radians(rotation));
+    const double sin_rotation = std::sin(degrees_to_radians(rotation));
+    double za = (parent.a * cos_rotation + parent.b * sin_rotation) / skeleton_scale_x;
+    double zc = (parent.c * cos_rotation + parent.d * sin_rotation) / skeleton_scale_y;
+    double scale = std::sqrt((za * za) + (zc * zc));
+    if (scale > 1e-5) {
+        scale = 1.0 / scale;
+    }
+    za *= scale;
+    zc *= scale;
+    scale = std::sqrt((za * za) + (zc * zc));
+    const double pa = parent.a;
+    const double pb = parent.b;
+    const double pc = parent.c;
+    const double pd = parent.d;
+    if (inherit == BoneInherit::NoScale &&
+        ((pa * pd - pb * pc) < 0.0) != ((skeleton_scale_x < 0.0) != (skeleton_scale_y < 0.0))) {
+        scale = -scale;
+    }
+
+    constexpr double kPi = 3.14159265358979323846;
+    const double normal = (kPi / 2.0) + std::atan2(zc, za);
+    return {za, std::cos(normal) * scale, zc, std::sin(normal) * scale};
+}
+
+/// The parts of a vector along two axes, or nothing when the axes are parallel or have no length.
+std::optional<std::pair<double, double>> along_axes(const Axes& axes, double x, double y) {
+    const double determinant = axes.a * axes.d - axes.b * axes.c;
+    const double lengths_squared =
+        (axes.a * axes.a + axes.c * axes.c) * (axes.b * axes.b + axes.d * axes.d);
+    if (!(determinant * determinant > 1e-12 * lengths_squared)) {
+        return std::nullopt;
+    }
+    return std::pair{
+        (x * axes.d - y * axes.b) / determinant, (y * axes.a - x * axes.c) / determinant};
+}
+
+} // namespace
+
 BoneWorldTransform compose_world_transform(
     const BoneWorldTransform& parent,
     const BonePose& pose,
@@ -318,13 +411,12 @@ BoneWorldTransform compose_world_transform(
     world_transform.world_x = parent.a * local_pose.x + parent.b * local_pose.y + parent.world_x;
     world_transform.world_y = parent.c * local_pose.x + parent.d * local_pose.y + parent.world_y;
 
-    double pa = parent.a;
-    double pb = parent.b;
-    double pc = parent.c;
-    double pd = parent.d;
-
     switch (pose.inherit) {
     case BoneInherit::Normal: {
+        const double pa = parent.a;
+        const double pb = parent.b;
+        const double pc = parent.c;
+        const double pd = parent.d;
         const BoneWorldTransform local = local_world_transform(local_pose);
         world_transform.a = pa * local.a + pb * local.c;
         world_transform.b = pa * local.b + pb * local.d;
@@ -341,24 +433,9 @@ BoneWorldTransform compose_world_transform(
         break;
     }
     case BoneInherit::NoRotationOrReflection: {
-        const double inverse_skeleton_scale_x = 1.0 / skeleton_scale_x;
-        const double inverse_skeleton_scale_y = 1.0 / skeleton_scale_y;
-        pa *= inverse_skeleton_scale_x;
-        pc *= inverse_skeleton_scale_y;
-
-        double scale = (pa * pa) + (pc * pc);
         double parent_rotation = 0.0;
-        if (scale > 1e-4) {
-            scale = std::abs(pa * pd * skeleton_scale_y - pb * skeleton_scale_x * pc) / scale;
-            pb = pc * scale;
-            pd = pa * scale;
-            parent_rotation = radians_to_degrees(std::atan2(pc, pa));
-        } else {
-            pa = 0.0;
-            pc = 0.0;
-            parent_rotation = 90.0 - radians_to_degrees(std::atan2(pd, pb));
-        }
-
+        const Axes axes = unrotated_parent_axes(
+            parent, skeleton_scale_x, skeleton_scale_y, &parent_rotation);
         const double rotation_x =
             degrees_to_radians(local_pose.rotation + local_pose.shear_x - parent_rotation);
         const double rotation_y =
@@ -367,45 +444,26 @@ BoneWorldTransform compose_world_transform(
         const double lb = std::cos(rotation_y) * local_pose.scale_y;
         const double lc = std::sin(rotation_x) * local_pose.scale_x;
         const double ld = std::sin(rotation_y) * local_pose.scale_y;
-        world_transform.a = pa * la - pb * lc;
-        world_transform.b = pa * lb - pb * ld;
-        world_transform.c = pc * la + pd * lc;
-        world_transform.d = pc * lb + pd * ld;
+        world_transform.a = axes.a * la + axes.b * lc;
+        world_transform.b = axes.a * lb + axes.b * ld;
+        world_transform.c = axes.c * la + axes.d * lc;
+        world_transform.d = axes.c * lb + axes.d * ld;
         break;
     }
     case BoneInherit::NoScale:
     case BoneInherit::NoScaleOrReflection: {
-        double rotation = degrees_to_radians(local_pose.rotation);
-        const double cos_rotation = std::cos(rotation);
-        const double sin_rotation = std::sin(rotation);
-        double za = (pa * cos_rotation + pb * sin_rotation) / skeleton_scale_x;
-        double zc = (pc * cos_rotation + pd * sin_rotation) / skeleton_scale_y;
-        double scale = std::sqrt((za * za) + (zc * zc));
-        if (scale > 1e-5) {
-            scale = 1.0 / scale;
-        }
-        za *= scale;
-        zc *= scale;
-        scale = std::sqrt((za * za) + (zc * zc));
-        if (pose.inherit == BoneInherit::NoScale &&
-            ((pa * pd - pb * pc) < 0.0) != ((skeleton_scale_x < 0.0) != (skeleton_scale_y < 0.0))) {
-            scale = -scale;
-        }
-
-        constexpr double kPi = 3.14159265358979323846;
-        rotation = (kPi / 2.0) + std::atan2(zc, za);
-        const double zb = std::cos(rotation) * scale;
-        const double zd = std::sin(rotation) * scale;
+        const Axes axes = unscaled_parent_axes(
+            parent, pose.inherit, local_pose.rotation, skeleton_scale_x, skeleton_scale_y);
         const double shear_x = degrees_to_radians(local_pose.shear_x);
         const double shear_y = degrees_to_radians(90.0 + local_pose.shear_y);
         const double la = std::cos(shear_x) * local_pose.scale_x;
         const double lb = std::cos(shear_y) * local_pose.scale_y;
         const double lc = std::sin(shear_x) * local_pose.scale_x;
         const double ld = std::sin(shear_y) * local_pose.scale_y;
-        world_transform.a = za * la + zb * lc;
-        world_transform.b = za * lb + zb * ld;
-        world_transform.c = zc * la + zd * lc;
-        world_transform.d = zc * lb + zd * ld;
+        world_transform.a = axes.a * la + axes.b * lc;
+        world_transform.b = axes.a * lb + axes.b * ld;
+        world_transform.c = axes.c * la + axes.d * lc;
+        world_transform.d = axes.c * lb + axes.d * ld;
         break;
     }
     }
@@ -415,6 +473,73 @@ BoneWorldTransform compose_world_transform(
     world_transform.c *= skeleton_scale_y;
     world_transform.d *= skeleton_scale_y;
     return world_transform;
+}
+
+void set_pose_from_world(
+    const BoneWorldTransform* parent,
+    const BoneWorldTransform& world,
+    double skeleton_scale_x,
+    double skeleton_scale_y,
+    BonePose* pose) {
+    const Axes skeleton_axes{skeleton_scale_x, 0.0, 0.0, skeleton_scale_y};
+    const Axes parent_axes =
+        parent == nullptr ? skeleton_axes : Axes{parent->a, parent->b, parent->c, parent->d};
+    BoneTransform& local_pose = pose->local_pose;
+
+    const auto origin = along_axes(
+        parent_axes,
+        parent == nullptr ? world.world_x : world.world_x - parent->world_x,
+        parent == nullptr ? world.world_y : world.world_y - parent->world_y);
+    if (!origin.has_value()) {
+        return;
+    }
+    local_pose.x = static_cast<float>(origin->first);
+    local_pose.y = static_cast<float>(origin->second);
+
+    // The axes that the inherit mode leaves, and the rotation it takes from the local one.
+    Axes axes = parent_axes;
+    double rotation = 0.0;
+    const auto with_skeleton_scale = [&](const Axes& inherited) {
+        return Axes{
+            inherited.a * skeleton_scale_x,
+            inherited.b * skeleton_scale_x,
+            inherited.c * skeleton_scale_y,
+            inherited.d * skeleton_scale_y};
+    };
+    if (parent != nullptr) {
+        switch (pose->inherit) {
+        case BoneInherit::Normal:
+            break;
+        case BoneInherit::OnlyTranslation:
+            axes = skeleton_axes;
+            break;
+        case BoneInherit::NoRotationOrReflection:
+            axes = with_skeleton_scale(unrotated_parent_axes(
+                *parent, skeleton_scale_x, skeleton_scale_y, &rotation));
+            break;
+        case BoneInherit::NoScale:
+        case BoneInherit::NoScaleOrReflection: {
+            const auto direction = along_axes(parent_axes, world.a, world.c);
+            rotation = radians_to_degrees(std::atan2(direction->second, direction->first));
+            axes = with_skeleton_scale(unscaled_parent_axes(
+                *parent, pose->inherit, rotation, skeleton_scale_x, skeleton_scale_y));
+            break;
+        }
+        }
+    }
+
+    const auto x_axis = along_axes(axes, world.a, world.c);
+    const auto y_axis = along_axes(axes, world.b, world.d);
+    if (!x_axis.has_value() || !y_axis.has_value()) {
+        return;
+    }
+    const double x_angle = radians_to_degrees(std::atan2(x_axis->second, x_axis->first));
+    const double y_angle = radians_to_degrees(std::atan2(y_axis->second, y_axis->first));
+    local_pose.rotation = static_cast<float>(std::remainder(x_angle + rotation, 360.0));
+    local_pose.scale_x = static_cast<float>(std::hypot(x_axis->first, x_axis->second));
+    local_pose.scale_y = static_cast<float>(std::hypot(y_axis->first, y_axis->second));
+    local_pose.shear_x = 0.0F;
+    local_pose.shear_y = static_cast<float>(std::remainder(y_angle - x_angle - 90.0, 360.0));
 }
 
 AttachmentVertex transform_attachment_vertex(
@@ -1343,7 +1468,7 @@ std::optional<LoadError> read_optional_integer(
             document,
             member->location(),
             std::string(json_path) + "." + std::string(key),
-            "event integer values must be whole numbers within the runtime int range");
+            "integer values must be whole numbers within the runtime int range");
     }
 
     *value_out = static_cast<int>(numeric_value);
@@ -1663,15 +1788,16 @@ std::optional<LoadError> parse_interpolation(
     const Document& document,
     const Value& keyframe_value,
     std::string_view keyframe_path,
-    Interpolation* interpolation_out) {
+    Interpolation* interpolation_out,
+    std::string_view member = "curve") {
     *interpolation_out = Interpolation::linear();
 
-    const Value* curve_value = find_optional_member(keyframe_value, "curve");
+    const Value* curve_value = find_optional_member(keyframe_value, member);
     if (curve_value == nullptr) {
         return std::nullopt;
     }
 
-    const std::string curve_path = std::string(keyframe_path) + ".curve";
+    const std::string curve_path = std::string(keyframe_path) + "." + std::string(member);
     if (curve_value->is_string()) {
         const std::string& curve_name = curve_value->as_string();
         if (curve_name == "linear") {
@@ -1992,6 +2118,16 @@ std::optional<LoadError> parse_vector_timeline(
                 &keyframe.interpolation)) {
             return error;
         }
+        if (find_optional_member(keyframe_value, "curve_y") != nullptr) {
+            if (const auto error = parse_interpolation(
+                    document,
+                    keyframe_value,
+                    keyframe_path,
+                    &keyframe.interpolation_y.emplace(),
+                    "curve_y")) {
+                return error;
+            }
+        }
 
         if (has_previous_time && keyframe.time <= previous_time) {
             return validation_error(
@@ -2115,10 +2251,12 @@ std::optional<LoadError> parse_attachment_timeline(
     return std::nullopt;
 }
 
+/// `components` are the members of a key: `rgba`, or `rgb` for a dark color.
 std::optional<LoadError> parse_color_timeline(
     const Document& document,
     const Value& timeline_value,
     std::size_t slot_index,
+    std::string_view components,
     std::string_view json_path,
     SlotColorTimeline* timeline_out) {
     if (const auto error = json::require_type(
@@ -2168,69 +2306,19 @@ std::optional<LoadError> parse_color_timeline(
                 &keyframe.time)) {
             return error;
         }
-        if (const auto error = read_required_number(
-                document,
-                keyframe_value,
-                "r",
-                keyframe_path,
-                &keyframe.color.r)) {
-            return error;
-        }
-        if (const auto error = read_required_number(
-                document,
-                keyframe_value,
-                "g",
-                keyframe_path,
-                &keyframe.color.g)) {
-            return error;
-        }
-        if (const auto error = read_required_number(
-                document,
-                keyframe_value,
-                "b",
-                keyframe_path,
-                &keyframe.color.b)) {
-            return error;
-        }
-        if (const auto error = read_required_number(
-                document,
-                keyframe_value,
-                "a",
-                keyframe_path,
-                &keyframe.color.a)) {
-            return error;
-        }
-        if (const auto error = validate_color_component(
-                document,
-                keyframe_value,
-                keyframe_path,
-                "r",
-                keyframe.color.r)) {
-            return error;
-        }
-        if (const auto error = validate_color_component(
-                document,
-                keyframe_value,
-                keyframe_path,
-                "g",
-                keyframe.color.g)) {
-            return error;
-        }
-        if (const auto error = validate_color_component(
-                document,
-                keyframe_value,
-                keyframe_path,
-                "b",
-                keyframe.color.b)) {
-            return error;
-        }
-        if (const auto error = validate_color_component(
-                document,
-                keyframe_value,
-                keyframe_path,
-                "a",
-                keyframe.color.a)) {
-            return error;
+        constexpr std::array<AnimationScalar SlotColor::*, 4> kMembers{
+            &SlotColor::r, &SlotColor::g, &SlotColor::b, &SlotColor::a};
+        for (std::size_t index = 0; index < components.size(); ++index) {
+            const std::string_view name = components.substr(index, 1U);
+            AnimationScalar& value = keyframe.color.*kMembers[index];
+            if (const auto error = read_required_number(
+                    document, keyframe_value, name, keyframe_path, &value)) {
+                return error;
+            }
+            if (const auto error = validate_color_component(
+                    document, keyframe_value, keyframe_path, name, value)) {
+                return error;
+            }
         }
         if (const auto error = parse_interpolation(
                 document,
@@ -2254,6 +2342,32 @@ std::optional<LoadError> parse_color_timeline(
     }
 
     return std::nullopt;
+}
+
+/// The attachment that gives a deform timeline its vertex count. Another skin can have a region or
+/// another mesh under the same name, so one with as many vertices as the first key comes first.
+const AttachmentData* find_deformed_attachment(
+    const std::vector<SkinData>& skins,
+    std::optional<std::size_t> default_skin_index,
+    std::size_t slot_index,
+    std::string_view attachment_name,
+    const Value& timeline_value) {
+    const Value* vertices_value = nullptr;
+    if (timeline_value.is_array() && !timeline_value.as_array().empty() &&
+        timeline_value.as_array().front().is_object()) {
+        vertices_value = find_optional_member(timeline_value.as_array().front(), "vertices");
+    }
+    if (vertices_value != nullptr && vertices_value->is_array()) {
+        for (const SkinData& skin : skins) {
+            const AttachmentData* attachment = skin.find_attachment(slot_index, attachment_name);
+            if (attachment != nullptr && attachment->mesh_geometry != nullptr &&
+                attachment->mesh_geometry->vertices.size() == vertices_value->as_array().size()) {
+                return attachment;
+            }
+        }
+    }
+    return find_attachment_source_in_skins(
+        skins, default_skin_index, slot_index, attachment_name);
 }
 
 std::optional<LoadError> parse_deform_timeline(
@@ -2601,6 +2715,159 @@ std::optional<LoadError> parse_events(
 
     *events_out = std::move(parsed_events);
     return std::nullopt;
+}
+
+/**
+ * Parses the constraint tracks of one kind in one animation. A key starts with the constraint's
+ * own values, so that a member it leaves out keeps them; `read_values` reads the others.
+ */
+template <typename Timeline, typename Constraint, typename ReadValues>
+std::optional<LoadError> parse_constraint_timelines(
+    const Document& document,
+    const Value& animation_value,
+    std::string_view kind,
+    const std::string& animation_path,
+    const std::vector<Constraint>& constraints,
+    ReadValues&& read_values,
+    std::vector<Timeline>* timelines_out) {
+    const Value* tracks_value = find_optional_member(animation_value, kind);
+    if (tracks_value == nullptr) {
+        return std::nullopt;
+    }
+    const std::string kind_path = animation_path + "." + std::string(kind);
+    if (const auto error =
+            json::require_type(document, *tracks_value, Value::Type::Object, kind_path)) {
+        return error;
+    }
+
+    for (const auto& [name, track_value] : tracks_value->as_object()) {
+        const std::string track_path = kind_path + "." + name;
+        const auto constraint_index = find_named_index(constraints, name);
+        if (!constraint_index.has_value()) {
+            return validation_error(
+                document,
+                track_value.location(),
+                track_path,
+                "animation references unknown " + std::string(kind) + " constraint '" + name +
+                    "'");
+        }
+        if (const auto error =
+                json::require_type(document, track_value, Value::Type::Array, track_path)) {
+            return error;
+        }
+        if (track_value.as_array().empty()) {
+            return validation_error(
+                document,
+                track_value.location(),
+                track_path,
+                "constraint timeline must contain at least one keyframe");
+        }
+
+        Timeline timeline;
+        timeline.constraint_index = *constraint_index;
+        timeline.keyframes.reserve(track_value.as_array().size());
+        for (const Value& keyframe_value : track_value.as_array()) {
+            const std::string keyframe_path =
+                track_path + "[" + std::to_string(timeline.keyframes.size()) + "]";
+            if (const auto error = json::require_type(
+                    document, keyframe_value, Value::Type::Object, keyframe_path)) {
+                return error;
+            }
+
+            auto& keyframe = timeline.keyframes.emplace_back();
+            keyframe.state = constraints[*constraint_index].setup_state();
+            if (const auto error = read_required_number(
+                    document, keyframe_value, "time", keyframe_path, &keyframe.time)) {
+                return error;
+            }
+            if (const auto error = read_values(keyframe_value, keyframe_path, &keyframe.state)) {
+                return error;
+            }
+            if (const auto error = parse_interpolation(
+                    document, keyframe_value, keyframe_path, &keyframe.interpolation)) {
+                return error;
+            }
+            if (timeline.keyframes.size() > 1U &&
+                keyframe.time <= timeline.keyframes[timeline.keyframes.size() - 2U].time) {
+                return validation_error(
+                    document,
+                    keyframe_value.location(),
+                    keyframe_path + ".time",
+                    "timeline keyframe times must be strictly increasing");
+            }
+        }
+        timelines_out->push_back(std::move(timeline));
+    }
+    return std::nullopt;
+}
+
+std::optional<LoadError> parse_ik_constraint_timelines(
+    const Document& document,
+    const Value& animation_value,
+    const std::string& animation_path,
+    const std::vector<IkConstraintData>& constraints,
+    std::vector<IkConstraintTimeline>* timelines_out) {
+    const auto read_values = [&](const Value& keyframe_value,
+                                 const std::string& path,
+                                 IkConstraintState* state) -> std::optional<LoadError> {
+        for (const auto& [key, number] :
+             {std::pair{"mix", &state->mix}, std::pair{"softness", &state->softness}}) {
+            if (const auto error =
+                    read_optional_number(document, keyframe_value, key, path, number)) {
+                return error;
+            }
+        }
+        if (state->mix < 0.0f || state->mix > 1.0f) {
+            return validation_error(
+                document,
+                keyframe_value.location(),
+                path + ".mix",
+                "ik mix must stay within [0, 1]");
+        }
+        for (const auto& [key, flag] :
+             {std::pair{"bendPositive", &state->bend_positive},
+              std::pair{"compress", &state->compress},
+              std::pair{"stretch", &state->stretch}}) {
+            if (const auto error =
+                    read_optional_boolean(document, keyframe_value, key, path, flag)) {
+                return error;
+            }
+        }
+        return std::nullopt;
+    };
+    return parse_constraint_timelines(
+        document, animation_value, "ik", animation_path, constraints, read_values, timelines_out);
+}
+
+std::optional<LoadError> parse_transform_constraint_timelines(
+    const Document& document,
+    const Value& animation_value,
+    const std::string& animation_path,
+    const std::vector<TransformConstraintData>& constraints,
+    std::vector<TransformConstraintTimeline>* timelines_out) {
+    const auto read_values = [&](const Value& keyframe_value,
+                                 const std::string& path,
+                                 TransformConstraintState* state) -> std::optional<LoadError> {
+        for (const auto& [key, mix] :
+             {std::pair{"rotateMix", &state->rotate_mix},
+              std::pair{"translateMix", &state->translate_mix},
+              std::pair{"scaleMix", &state->scale_mix},
+              std::pair{"shearMix", &state->shear_mix}}) {
+            if (const auto error =
+                    read_optional_number(document, keyframe_value, key, path, mix)) {
+                return error;
+            }
+        }
+        return std::nullopt;
+    };
+    return parse_constraint_timelines(
+        document,
+        animation_value,
+        "transform",
+        animation_path,
+        constraints,
+        read_values,
+        timelines_out);
 }
 
 std::optional<LoadError> parse_event_timeline(
@@ -3179,6 +3446,10 @@ std::optional<LoadError> parse_ik_constraints(
                 &constraint.stretch)) {
             return error;
         }
+        if (const auto error = read_optional_integer(
+                document, constraint_value, "order", path, &constraint.order)) {
+            return error;
+        }
 
         parsed_constraints.push_back(std::move(constraint));
     }
@@ -3443,6 +3714,10 @@ std::optional<LoadError> parse_path_constraints(
                 path + ".translateMix",
                 "path constraint translateMix must stay within [0, 1]");
         }
+        if (const auto error = read_optional_integer(
+                document, constraint_value, "order", path, &constraint.order)) {
+            return error;
+        }
 
         parsed_constraints.push_back(std::move(constraint));
     }
@@ -3689,6 +3964,25 @@ std::optional<LoadError> parse_transform_constraints(
                     &constraint.offsets.shear_y)) {
                 return error;
             }
+        }
+
+        std::optional<std::string> space_name;
+        if (const auto error = read_optional_string(
+                document, constraint_value, "space", path, &space_name)) {
+            return error;
+        }
+        if (space_name == "world") {
+            constraint.space = TransformConstraintSpace::World;
+        } else if (space_name.has_value() && space_name != "local") {
+            return validation_error(
+                document,
+                constraint_value.location(),
+                path + ".space",
+                "transform constraint space must be 'local' or 'world'");
+        }
+        if (const auto error = read_optional_integer(
+                document, constraint_value, "order", path, &constraint.order)) {
+            return error;
         }
 
         parsed_constraints.push_back(std::move(constraint));
@@ -5177,6 +5471,8 @@ std::optional<LoadError> parse_animations(
     const std::vector<EventDefinition>& events,
     const std::vector<SlotData>& slots,
     const std::vector<SkinData>& skins,
+    const std::vector<IkConstraintData>& ik_constraints,
+    const std::vector<TransformConstraintData>& transform_constraints,
     std::vector<AnimationData>* animations_out) {
     const Value* animations = nullptr;
     if (const auto error = json::require_member(
@@ -5352,12 +5648,35 @@ std::optional<LoadError> parse_animations(
                             document,
                             *color_timeline,
                             *slot_index,
+                            "rgba",
                             path + ".slots." + slot_name + ".color",
                             &parsed_timeline)) {
                         return error;
                     }
 
                     animation.slot_color_timelines.push_back(std::move(parsed_timeline));
+                }
+                if (const Value* dark_timeline = find_optional_member(slot_track_value, "dark")) {
+                    const std::string dark_path = path + ".slots." + slot_name + ".dark";
+                    if (!slots[*slot_index].dark_color.has_value()) {
+                        return validation_error(
+                            document,
+                            dark_timeline->location(),
+                            dark_path,
+                            "slot '" + slot_name + "' has no dark color to animate");
+                    }
+                    SlotColorTimeline parsed_timeline;
+                    if (const auto error = parse_color_timeline(
+                            document,
+                            *dark_timeline,
+                            *slot_index,
+                            "rgb",
+                            dark_path,
+                            &parsed_timeline)) {
+                        return error;
+                    }
+
+                    animation.slot_dark_color_timelines.push_back(std::move(parsed_timeline));
                 }
             }
         }
@@ -5393,11 +5712,12 @@ std::optional<LoadError> parse_animations(
                      slot_deform_value.as_object()) {
                     const std::string deform_path =
                         path + ".deform." + slot_name + "." + attachment_name;
-                    const AttachmentData* attachment = find_attachment_source_in_skins(
+                    const AttachmentData* attachment = find_deformed_attachment(
                         skins,
                         default_skin_index,
                         *slot_index,
-                        attachment_name);
+                        attachment_name,
+                        deform_timeline_value);
                     if (attachment == nullptr) {
                         return validation_error(
                             document,
@@ -5429,6 +5749,23 @@ std::optional<LoadError> parse_animations(
                     animation.mesh_deform_timelines.push_back(std::move(parsed_timeline));
                 }
             }
+        }
+
+        if (const auto error = parse_ik_constraint_timelines(
+                document,
+                animation_value,
+                path,
+                ik_constraints,
+                &animation.ik_constraint_timelines)) {
+            return error;
+        }
+        if (const auto error = parse_transform_constraint_timelines(
+                document,
+                animation_value,
+                path,
+                transform_constraints,
+                &animation.transform_constraint_timelines)) {
+            return error;
         }
 
         if (const Value* draw_order_timeline = find_optional_member(animation_value, "drawOrder")) {
@@ -5784,6 +6121,8 @@ SkeletonDataResult load_skeleton_data(const json::Document& document) {
             events,
             slots,
             skins,
+            ik_constraints,
+            transform_constraints,
             &animations)) {
         result.error = *error;
         return result;

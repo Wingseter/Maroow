@@ -24,7 +24,29 @@ PLAYER_IDLE = ("player_idle.marrow", "player_idle.mskl", "player_idle.matl", "pl
 SPINE_KEY = ("animation=idle", "bone=spine", "channel=rotate")
 NOT_IN_MARROW = (
     "redo", "agent.permissions.describe", "agent.pause", "agent.resume", "agent.terminate")
+# What src/cli/argument_check.cpp enforces, and what only explains. It ignores any other.
+SCHEMA_KEYWORDS = {
+    "type", "properties", "required", "additionalProperties", "items", "prefixItems", "minItems",
+    "maxItems", "uniqueItems", "oneOf", "enum", "const", "minimum", "maximum", "exclusiveMinimum",
+    "minLength", "description", "default"}
 MARROW = ""
+
+
+def unchecked_part(schema):
+    """Returns the first part of a schema that says what marrow would not check, or None."""
+    properties = schema.get("properties", {})
+    forms = schema.get("oneOf", [])
+    rest = schema.get("additionalProperties", False)
+    if not (schema.keys() <= SCHEMA_KEYWORDS
+            and properties.keys() >= set(schema.get("required", []))
+            and (rest is False or not properties)
+            and isinstance(schema.get("items", {}), dict)
+            and all("const" in form["properties"].get("kind", {})
+                    for form in forms if "properties" in form)):
+        return schema
+    parts = [*properties.values(), *forms, *schema.get("prefixItems", [])]
+    parts += [schema[name] for name in ("items", "additionalProperties") if schema.get(name)]
+    return next(filter(None, map(unchecked_part, parts)), None)
 
 
 def rotate(angle, time=0.25, bone="spine"):
@@ -131,6 +153,59 @@ class MarrowCliTests(CliTestCase):
         for command in ("run", "undo", "render", "editor.describe"):
             self.assertEqual(set(self.result("help", command)), set(help_value))
         self.assert_refused("unknown_operation", "help", "nope", exit_code=2)
+
+    def test_schemas_say_only_what_marrow_checks(self):
+        names = [operation["name"]
+                 for operation in self.result("operations.list", self.project)["scene_delta"]]
+        self.assertGreater(len(names), 60)
+        # The operations of the registry: `run` reads its input by rules of its own.
+        for name in names:
+            if name in NOT_IN_MARROW:
+                continue
+            with self.subTest(operation=name):
+                schema = self.result("help", name)["args"]
+                self.assertIsNone(unchecked_part(schema))
+                # --dry-run is an option of the command, for every edit.
+                self.assertNotIn("dry_run", schema["properties"])
+                self.assertNotIn("$ref", json.dumps(schema))
+        self.assertIsNotNone(unchecked_part({"type": "object", "pattern": "a"}))
+        self.assertIsNotNone(unchecked_part(
+            {"type": "object", "properties": {"a": {"type": "string", "format": "date"}}}))
+
+    def test_schemas_that_earlier_work_relies_on(self):
+        # The command checks every argument against these, so a property that is missing
+        # here cannot be sent at all.
+        solver = self.result("help", "edit_ik_constraint")["args"]
+        self.assertEqual(solver["required"], ["name"])
+        self.assertEqual(
+            {name: solver["properties"][name]
+             for name in ("softness", "compress", "stretch", "merge")},
+            {"softness": {"type": ["number", "null"], "minimum": 0},
+             "compress": {"type": ["boolean", "null"]},
+             "stretch": {"type": ["boolean", "null"]},
+             "merge": {"type": "boolean"}})
+        layers = self.result("help", "import.psd_layers")["args"]
+        self.assertEqual(layers["required"], ["input"])
+        self.assertEqual(layers["properties"]["staging_root"], {"type": "string"})
+        self.assertEqual(self.result("help", "project.diagnostics")["args"]["properties"], {})
+        # A schema that several operations share is written out for each.
+        for name in ("set_transform", "set_slot_color_keyframe", "timeline.set_interpolation"):
+            forms = self.result("help", name)["args"]["properties"]["interpolation"]["oneOf"]
+            self.assertEqual(forms[0]["enum"][0], "linear", name)
+        self.assertIn("The easing from this key", self.result(
+            "help", "set_transform")["args"]["properties"]["interpolation"]["description"])
+
+    def test_arguments_from_standard_input(self):
+        described = self.result(
+            "timeline.describe", self.project, "--args", "-", stdin='{"animation":"idle"}')
+        self.assertEqual(
+            described["scene_delta"],
+            self.result("timeline.describe", self.project, "animation=idle")["scene_delta"])
+        for stdin in ("", "[]", "{"):
+            with self.subTest(stdin=stdin):
+                self.assertIn("stdin", self.assert_refused(
+                    "usage", "timeline.describe", self.project, "--args", "-",
+                    stdin=stdin, exit_code=2)["message"])
 
     def test_read_from_a_relative_path(self):
         result = self.result("scene.describe", "player_idle.marrow")

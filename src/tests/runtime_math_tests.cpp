@@ -67,8 +67,6 @@ namespace renderer_internal = marrow::renderer::internal;
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTolerance = 1e-6;
-constexpr float kPiF = 3.14159265358979323846f;
-constexpr float kTwoPiF = kPiF * 2.0f;
 
 struct TestContext {
     explicit TestContext(std::string test_name)
@@ -1140,6 +1138,12 @@ void expect_track_entry_snapshot_equal(
             deform_label + " vertex_offsets");
     }
     context.expect(
+        actual.snapshot_ik_constraints == expected.snapshot_ik_constraints,
+        std::string(label) + " snapshot_ik_constraints");
+    context.expect(
+        actual.snapshot_transform_constraints == expected.snapshot_transform_constraints,
+        std::string(label) + " snapshot_transform_constraints");
+    context.expect(
         actual.snapshot_draw_order == expected.snapshot_draw_order,
         std::string(label) + " snapshot_draw_order");
 }
@@ -1307,6 +1311,36 @@ void test_animation_float_storage_and_constant_pruning(TestContext& context) {
             precise_bezier_transform(bezier, alpha),
             "cubic bezier LUT should stay close to the precise solver",
             5e-4);
+    }
+
+    // The expected values were found by halving the parameter's range.
+    struct SteepCurve {
+        const char* label;
+        Interpolation curve;
+        double alpha;
+        double expected;
+    };
+    for (const SteepCurve& steep : {
+             SteepCurve{
+                 "a curve that starts straight up",
+                 Interpolation::cubic_bezier(0.0, 0.8147, 0.4651, 1.0),
+                 0.005,
+                 0.1408},
+             SteepCurve{
+                 "a curve that ends straight up",
+                 Interpolation::cubic_bezier(0.5349, 0.0, 1.0, 0.1853),
+                 0.995,
+                 0.8592},
+             SteepCurve{
+                 "a curve that stands straight up in its middle",
+                 Interpolation::cubic_bezier(1.0, 0.0, 0.0, 1.0),
+                 0.501,
+                 0.5940}}) {
+        context.expect_near(
+            steep.curve.transform(steep.alpha),
+            steep.expected,
+            std::string(steep.label) + " should be followed between two entries of its table",
+            1e-3);
     }
 
     std::vector<BoneData> bones;
@@ -2129,75 +2163,8 @@ void test_animation_explicit_duration(TestContext& context) {
         "comparison should identify explicit-duration value mismatch");
 }
 
-void test_constraint_fast_math_approximations(TestContext& context) {
-    constexpr float kAtanToleranceRadians = 0.005f;
-    constexpr float kTrigTolerance = 0.0012f;
-    constexpr float kAcosTolerance = 1e-4f;
+void test_fast_square_root(TestContext& context) {
     constexpr float kSqrtRelativeTolerance = 1e-4f;
-
-    const auto normalize_radians = [](float angle) {
-        angle = std::fmod(angle + kPiF, kTwoPiF);
-        if (angle < 0.0f) {
-            angle += kTwoPiF;
-        }
-        return angle - kPiF;
-    };
-
-    float max_atan_error = 0.0f;
-    for (int yi = -256; yi <= 256; ++yi) {
-        for (int xi = -256; xi <= 256; ++xi) {
-            if (xi == 0 && yi == 0) {
-                continue;
-            }
-
-            const float x = static_cast<float>(xi) / 17.0f;
-            const float y = static_cast<float>(yi) / 19.0f;
-            const float error = std::abs(normalize_radians(
-                std::atan2(y, x) - marrow::runtime::detail::fast_atan2f(y, x)));
-            max_atan_error = std::max(max_atan_error, error);
-        }
-    }
-    expect_less_equal(
-        context,
-        max_atan_error,
-        kAtanToleranceRadians,
-        "fast_atan2f max error should stay below 0.005 radians");
-
-    float max_sin_error = 0.0f;
-    float max_cos_error = 0.0f;
-    for (int step = 0; step <= 4096; ++step) {
-        const float angle =
-            -4.0f * kPiF + (8.0f * kPiF * static_cast<float>(step) / 4096.0f);
-        max_sin_error = std::max(
-            max_sin_error,
-            std::abs(std::sin(angle) - marrow::runtime::detail::fast_sinf(angle)));
-        max_cos_error = std::max(
-            max_cos_error,
-            std::abs(std::cos(angle) - marrow::runtime::detail::fast_cosf(angle)));
-    }
-    expect_less_equal(
-        context,
-        max_sin_error,
-        kTrigTolerance,
-        "fast_sinf max error should stay below the sampled tolerance");
-    expect_less_equal(
-        context,
-        max_cos_error,
-        kTrigTolerance,
-        "fast_cosf max error should stay below the sampled tolerance");
-
-    float max_acos_error = 0.0f;
-    for (int step = 0; step <= 4096; ++step) {
-        const float value = -1.0f + (2.0f * static_cast<float>(step) / 4096.0f);
-        max_acos_error = std::max(
-            max_acos_error,
-            std::abs(std::acos(value) - marrow::runtime::detail::fast_acosf(value)));
-    }
-    expect_less_equal(
-        context,
-        max_acos_error,
-        kAcosTolerance,
-        "fast_acosf max error should stay below the sampled tolerance");
 
     float max_sqrt_relative_error = 0.0f;
     for (int step = 0; step <= 4096; ++step) {
@@ -2698,21 +2665,26 @@ void test_constraint_dirty_skip_re_evaluates_only_affected_constraints(TestConte
 }
 
 void test_ik_cases(TestContext& context) {
-    constexpr double kConstraintPositionTolerance = 0.05;
-    constexpr double kConstraintAngleToleranceDegrees = 0.3;
+    constexpr double kConstraintPositionTolerance = 1e-3;
+    constexpr double kConstraintAngleToleranceDegrees = 1e-3;
 
-    Skeleton reachable(make_two_bone_ik_data(6.0, 8.0, true));
-    const BoneWorldTransform& reachable_hand = reachable.bone_world_transforms()[3];
-    context.expect_near(
-        reachable_hand.world_x,
-        6.0,
-        "reachable ik hand x",
-        kConstraintPositionTolerance);
-    context.expect_near(
-        reachable_hand.world_y,
-        8.0,
-        "reachable ik hand y",
-        kConstraintPositionTolerance);
+    for (const auto& [target_x, target_y] :
+         {std::pair{6.0, 8.0}, std::pair{-3.0, 4.0}, std::pair{0.5, -7.5}, std::pair{-9.0, -1.0}}) {
+        for (const bool bend_positive : {true, false}) {
+            Skeleton reachable(make_two_bone_ik_data(target_x, target_y, bend_positive));
+            const BoneWorldTransform& reachable_hand = reachable.bone_world_transforms()[3];
+            context.expect_near(
+                reachable_hand.world_x,
+                target_x,
+                "reachable ik hand x",
+                kConstraintPositionTolerance);
+            context.expect_near(
+                reachable_hand.world_y,
+                target_y,
+                "reachable ik hand y",
+                kConstraintPositionTolerance);
+        }
+    }
 
     Skeleton unreachable(make_two_bone_ik_data(20.0, 0.0, true));
     const BoneWorldTransform& unreachable_hand = unreachable.bone_world_transforms()[3];
@@ -5116,9 +5088,7 @@ int main() {
     failures += run_test("JSON Nesting Limit", test_json_nesting_limit);
     failures += run_test("Atlas Region Placement", test_atlas_region_placement);
     failures += run_test("Interpolation Edge Cases", test_interpolation_edges);
-    failures += run_test(
-        "Constraint Fast Math Approximations",
-        test_constraint_fast_math_approximations);
+    failures += run_test("Fast Square Root", test_fast_square_root);
     failures += run_test(
         "Animation Float Storage And Constant Pruning",
         test_animation_float_storage_and_constant_pruning);

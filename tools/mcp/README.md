@@ -1,82 +1,45 @@
-# Maroow Agent Control (MCP)
+# The MCP server
 
-This is a Model Context Protocol (MCP) server that allows AI agents (like Claude) to control the Maroow 2D animation editor.
+The Model Context Protocol (MCP) server of Marrow is the command itself, `marrow mcp`
+(`src/cli/mcp.cpp`). This directory holds only a check of it with the client of the official
+Python SDK.
 
-## Features
-
-- **Read-only Inspection**: List bones, animations, and describe the scene.
-- **Animation Editing**: Set transform keyframes (Rotate, Translate, Scale, Shear).
-- **Rigging**: Edit IK constraints.
-- **History**: Undo/Redo support.
-- **Persistence**: Save the project.
-
-## Setup
-
-1. Build Maroow with agent support:
-   ```bash
-   mkdir build && cd build
-   cmake .. && make marrow_editor_shell -j8
-   ```
-
-2. Run Maroow with agent port:
-   ```bash
-   ./build/marrow_editor_shell --agent-port 9876
-   ```
-
-3. Configure Claude Desktop to use this MCP server. Add to `claude_desktop_config.json`:
-   ```json
-   {
-     "mcpServers": {
-       "marrow": {
-         "command": "python3",
-         "args": ["/path/to/Maroow/tools/mcp/server.py"]
-       }
-     }
-   }
-   ```
-
-## Development
-
-The server is split into:
-- `tools/`: Individual tool definitions.
-- `resources/`: Read-only scene state resources.
-- `prompts/`: Common workflow templates.
-- `marrow_client.py`: Standard-library-only agent TCP transport; `server.py` retains the `MarrowClient` import for compatibility.
-
-## Transport contract
-
-A client owns one connection and permits one in-flight exchange at a time. The same lock covers connection establishment, optional token authentication, request write/drain, response read/validation, and invalidation. Every request carries a unique string ID, including across reconnects and independent clients.
-
-`MarrowClient(..., request_timeout=30.0)` sets a finite positive timeout in seconds. The deadline starts **after acquiring the request lock** and covers connect + authentication + write/drain + response read. Waiting callers do not consume this timeout; callers can apply their own outer deadline. Connection cleanup is separately bounded to one second before aborting the transport.
-
-On timeout, connection loss, malformed/truncated responses, JSON-RPC errors or response ID mismatch, the client closes and discards both streams. A later explicit call establishes a fresh connection. A valid application result such as `{"ok": false, "message": "edit rejected"}` is returned unchanged and does not discard a healthy connection.
-
-**Commands are never automatically replayed.** An edit might already have executed when its response is lost. A new request ID does not provide server-side deduplication. After an uncertain failure, inspect editor state before deciding whether to issue another edit.
-
-Cancelling an in-flight call closes its connection and propagates `asyncio.CancelledError`. Cancelling a caller still waiting for the lock does not interrupt another caller's active exchange. `await client.aclose()` waits for the current exchange, closes the connection and is safe to repeat; a subsequent explicit call may reconnect. `server.main()` closes its client in a `finally` block.
-
-The existing `MARROW_AGENT_PORT` and `MARROW_AGENT_TOKEN` environment settings remain supported. The token acknowledgement is parsed as JSON and must match the C++ agent's `jsonrpc: "2.0"`, `id: "auth"`, `result.ok: true` envelope. StreamReader's existing default response-line size limit is unchanged; oversized responses fail closed rather than being retried.
-
-## Regression tests
-
-From the repository root, transport tests need only Python 3.9+ (no MCP SDK and no editor process). They bind ephemeral loopback ports, isolate the agent environment, use real TCP streams, and check captured requests plus peer/transport closure:
-
-```bash
-python3 -W error::ResourceWarning tools/mcp/test_transport.py -v
+```sh
+cmake -S . -B build && cmake --build build --target marrow
+claude mcp add --transport stdio marrow -- "$PWD/build/marrow" mcp /path/to/hero/player_idle.marrow
 ```
 
-CTest registers them as `marrow.mcp_transport`. `BUILD_TESTING=ON` requires CMake to find Python 3.9+; it never silently omits this test. Select an interpreter with `-DPython3_EXECUTABLE=/path/to/python` when configuring. Existing build directories discover the new registration during the next CMake configure/build:
+- Tools, arguments and results: [cli.md](../../docs/root1/cli.md#as-an-mcp-server)
+- Other clients, and what changed for users of the Python server that was here:
+  [agent-control.md](../../docs/root1/agent-control.md#configuration)
 
-```bash
-cmake --build build-sentinel -j 4
-ctest --test-dir build-sentinel -R 'marrow\.(mcp_transport|agent_socket_transport|agent_dispatch_smoke)' --output-on-failure
-ctest --test-dir build-sentinel --output-on-failure
+## By hand
+
+The server reads one JSON message a line and answers in lines. The end of its input ends it
+and stops the calls that still run, so keep the input open until the answer is there:
+
+```sh
+(echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"marrow_read","arguments":{"op":"bones.list"}}}'
+ sleep 1) | build/marrow mcp assets/fixtures/player_idle.marrow
 ```
 
-The separate SDK integration test launches the real `server.py` process over MCP stdio, checks its exported tool list and two concurrent tool calls against a local TCP peer, and verifies peer EOF on process exit. It uses the existing MCP virtualenv, not the standard-library-only CTest dependency set:
+## Tests
 
-```bash
-tools/mcp/venv/bin/python -W error::ResourceWarning tools/mcp/test_stdio.py -v
+`tools/tests/test_marrow_mcp.py` talks to the server in such lines and is the CTest
+`marrow.mcp`. It needs only the standard library.
+
+`check_with_sdk.py` asks the server through the client of the SDK, as an application would.
+CTest does not run it, because it needs the SDK. Run it after a change of `mcp.cpp`, once
+with the newest SDK and once with SDK 1, whose client speaks only the older revisions of the
+protocol. Keep the virtual environments outside of the repository:
+
+```sh
+python3 -m venv ~/mcp-new && ~/mcp-new/bin/pip install -r tools/mcp/requirements.txt
+~/mcp-new/bin/python tools/mcp/check_with_sdk.py build/marrow
+
+python3 -m venv ~/mcp-old && ~/mcp-old/bin/pip install 'mcp<2'
+~/mcp-old/bin/python tools/mcp/check_with_sdk.py build/marrow
 ```
 
-These checks do not replace live-editor mutation E2E in `test_client.py`, Windows qualification, or display/GPU qualification. No user project is edited by either new test suite.
+Each run ends with `all ok`. SDK 1 has one `skip`: its client does not tell the server when
+it gives a call up, so that call, even an edit, runs to its end.

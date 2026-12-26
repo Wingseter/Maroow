@@ -7,6 +7,8 @@
 #include <unordered_map>
 #include <utility>
 
+#include "skeleton_internal.hpp"
+
 namespace marrow::runtime {
 
 namespace {
@@ -105,6 +107,16 @@ bool track_affects_bone(const TrackEntry& entry, std::size_t bone_index) {
     return entry.bone_filter.empty() ||
         std::find(entry.bone_filter.begin(), entry.bone_filter.end(), bone_index) !=
         entry.bone_filter.end();
+}
+
+/// A constraint moves all its bones, so a layer that is limited to some bones must hold them all.
+bool track_affects_constraint(
+    const TrackEntry& entry,
+    const std::vector<std::size_t>& constrained_bones) {
+    return std::all_of(
+        constrained_bones.begin(), constrained_bones.end(), [&](std::size_t bone_index) {
+            return track_affects_bone(entry, bone_index);
+        });
 }
 
 void apply_rotate_timeline_mixing(
@@ -335,8 +347,17 @@ void for_each_timeline_property(const AnimationData& animation, Fn&& fn) {
     for (const SlotColorTimeline& timeline : animation.slot_color_timelines) {
         fn(timeline_index++, make_index_property_id("slotColor", timeline.slot_index));
     }
+    for (const SlotColorTimeline& timeline : animation.slot_dark_color_timelines) {
+        fn(timeline_index++, make_index_property_id("slotDarkColor", timeline.slot_index));
+    }
     for (const MeshDeformTimeline& timeline : animation.mesh_deform_timelines) {
         fn(timeline_index++, make_mesh_deform_property_id(timeline.slot_index, timeline.attachment_name));
+    }
+    for (const IkConstraintTimeline& timeline : animation.ik_constraint_timelines) {
+        fn(timeline_index++, make_index_property_id("ikConstraint", timeline.constraint_index));
+    }
+    for (const TransformConstraintTimeline& timeline : animation.transform_constraint_timelines) {
+        fn(timeline_index++, make_index_property_id("transformConstraint", timeline.constraint_index));
     }
     if (animation.draw_order_timeline_data.has_value()) {
         fn(timeline_index++, "drawOrder");
@@ -405,6 +426,150 @@ double hold_mix_alpha(
     }
 
     return alpha_hold * std::max(0.0, 1.0 - hold_mix->mix_time / hold_mix->mix_duration);
+}
+
+/// How much of a timeline shows while the entry that holds it is mixed out.
+double mixing_out_alpha(
+    AnimationStateTimelineMode mode,
+    const std::shared_ptr<TrackEntry>& hold_mix,
+    double alpha_mix,
+    double alpha_hold) {
+    switch (mode) {
+    case AnimationStateTimelineMode::Subsequent:
+    case AnimationStateTimelineMode::First:
+        return alpha_mix;
+    case AnimationStateTimelineMode::HoldSubsequent:
+    case AnimationStateTimelineMode::HoldFirst:
+        return alpha_hold;
+    case AnimationStateTimelineMode::HoldMix:
+        return hold_mix_alpha(hold_mix, alpha_hold);
+    }
+    return alpha_mix;
+}
+
+/// How much of a timeline is mixed in, and whether over the current or over the setup value.
+struct TimelineWeight {
+    double alpha{0.0};
+    bool use_current_base{false};
+};
+
+/// The color that a `color` timeline changes, of a slot or of its setup.
+constexpr auto kLightColor = [](auto& slot) { return &slot.color; };
+
+/// The color that a `dark` timeline changes, or null for a slot without one.
+constexpr auto kDarkColor = [](auto& slot) {
+    return slot.dark_color.has_value() ? &*slot.dark_color : nullptr;
+};
+
+/**
+ * Mixes color timelines into the slots of a skeleton. `color_of` is the color that they change.
+ * `weight_of` is called once for every timeline, with its index among all timelines of the
+ * animation.
+ */
+template <typename ColorOf, typename WeightOf>
+void mix_color_timelines(
+    const SkeletonData& data,
+    const std::vector<SlotColorTimeline>& timelines,
+    double sample_time,
+    std::vector<std::size_t>* cursors,
+    std::size_t timeline_index,
+    const WeightOf& weight_of,
+    const ColorOf& color_of,
+    std::vector<SlotState>* slots) {
+    for (std::size_t index = 0; index < timelines.size(); ++index, ++timeline_index) {
+        const TimelineWeight weight = weight_of(timeline_index);
+        const std::size_t slot_index = timelines[index].slot_index;
+        if (weight.alpha <= kEpsilon || slot_index >= slots->size() ||
+            slot_index >= data.slots().size()) {
+            continue;
+        }
+        const std::optional<SlotColor> sample =
+            sample_color_timeline(timelines[index], sample_time, cursor_at(cursors, index));
+        SlotColor* current = color_of((*slots)[slot_index]);
+        const SlotColor* setup = color_of(data.slots()[slot_index]);
+        if (!sample.has_value() || current == nullptr || setup == nullptr) {
+            continue;
+        }
+        for (AnimationScalar SlotColor::*component :
+             {&SlotColor::r, &SlotColor::g, &SlotColor::b, &SlotColor::a}) {
+            current->*component = static_cast<AnimationScalar>(blend_timeline_scalar(
+                current->*component,
+                setup->*component,
+                (*sample).*component,
+                weight.use_current_base,
+                weight.alpha));
+        }
+    }
+}
+
+/**
+ * Mixes the numbers of an entry's constraint timelines into the values of a skeleton. The flags
+ * of an IK constraint switch with the other discrete timelines. `weight_of` is called once for
+ * every timeline, with its index among all timelines of the animation.
+ */
+template <typename WeightOf>
+void mix_constraint_timelines(
+    const SkeletonData& data,
+    const TrackEntry& entry,
+    double sample_time,
+    SamplingContext* sampling_context,
+    std::size_t timeline_index,
+    const WeightOf& weight_of,
+    std::vector<IkConstraintState>* ik_states,
+    std::vector<TransformConstraintState>* transform_states) {
+    const auto mix = [](AnimationScalar* current,
+                        AnimationScalar setup,
+                        AnimationScalar sample,
+                        const TimelineWeight& weight) {
+        *current = static_cast<AnimationScalar>(blend_timeline_scalar(
+            *current, setup, sample, weight.use_current_base, weight.alpha));
+    };
+
+    const auto& ik_timelines = entry.animation->ik_constraint_timelines;
+    for (std::size_t index = 0; index < ik_timelines.size(); ++index, ++timeline_index) {
+        const TimelineWeight weight = weight_of(timeline_index);
+        const std::size_t constraint_index = ik_timelines[index].constraint_index;
+        if (weight.alpha <= kEpsilon || constraint_index >= ik_states->size()) {
+            continue;
+        }
+        const IkConstraintData& constraint = data.ik_constraints()[constraint_index];
+        const std::optional<IkConstraintState> sample = sample_ik_constraint_timeline(
+            ik_timelines[index],
+            sample_time,
+            cursor_at(&sampling_context->ik_constraint_last_keyframe_indices, index));
+        if (!sample.has_value() || !track_affects_constraint(entry, constraint.bone_indices)) {
+            continue;
+        }
+        const IkConstraintState setup = constraint.setup_state();
+        IkConstraintState& current = (*ik_states)[constraint_index];
+        mix(&current.mix, setup.mix, sample->mix, weight);
+        mix(&current.softness, setup.softness, sample->softness, weight);
+    }
+
+    const auto& transform_timelines = entry.animation->transform_constraint_timelines;
+    for (std::size_t index = 0; index < transform_timelines.size(); ++index, ++timeline_index) {
+        const TimelineWeight weight = weight_of(timeline_index);
+        const std::size_t constraint_index = transform_timelines[index].constraint_index;
+        if (weight.alpha <= kEpsilon || constraint_index >= transform_states->size()) {
+            continue;
+        }
+        const TransformConstraintData& constraint = data.transform_constraints()[constraint_index];
+        const std::optional<TransformConstraintState> sample =
+            sample_transform_constraint_timeline(
+                transform_timelines[index],
+                sample_time,
+                cursor_at(&sampling_context->transform_constraint_last_keyframe_indices, index));
+        if (!sample.has_value() ||
+            !track_affects_constraint(entry, constraint.target_bone_indices)) {
+            continue;
+        }
+        const TransformConstraintState setup = constraint.setup_state();
+        TransformConstraintState& current = (*transform_states)[constraint_index];
+        mix(&current.rotate_mix, setup.rotate_mix, sample->rotate_mix, weight);
+        mix(&current.translate_mix, setup.translate_mix, sample->translate_mix, weight);
+        mix(&current.scale_mix, setup.scale_mix, sample->scale_mix, weight);
+        mix(&current.shear_mix, setup.shear_mix, sample->shear_mix, weight);
+    }
 }
 
 std::optional<double> snapshot_time_marker(double value) {
@@ -737,6 +902,8 @@ AnimationStateSnapshot AnimationState::capture_state() const {
             out.snapshot_bone_poses = entry->snapshot_bone_poses;
             out.snapshot_slot_states = entry->snapshot_slot_states;
             out.snapshot_mesh_deforms = entry->snapshot_mesh_deforms;
+            out.snapshot_ik_constraints = entry->snapshot_ik_constraints;
+            out.snapshot_transform_constraints = entry->snapshot_transform_constraints;
             out.snapshot_draw_order = entry->snapshot_draw_order;
             out.snapshot_frozen = entry->snapshot_frozen;
             out.has_started = entry->has_started_;
@@ -806,6 +973,8 @@ void AnimationState::restore_state(const AnimationStateSnapshot& snapshot) {
             entry->snapshot_bone_poses = in.snapshot_bone_poses;
             entry->snapshot_slot_states = in.snapshot_slot_states;
             entry->snapshot_mesh_deforms = in.snapshot_mesh_deforms;
+            entry->snapshot_ik_constraints = in.snapshot_ik_constraints;
+            entry->snapshot_transform_constraints = in.snapshot_transform_constraints;
             entry->snapshot_draw_order = in.snapshot_draw_order;
             entry->snapshot_frozen = in.snapshot_frozen;
             entry->has_started_ = in.has_started;
@@ -1425,53 +1594,31 @@ void AnimationState::apply_current_timeline_values(
 
     timeline_index += entry.animation->slot_attachment_timelines.size();
 
-    for (std::size_t color_timeline_index = 0;
-         color_timeline_index < entry.animation->slot_color_timelines.size();
-         ++color_timeline_index) {
-        const SlotColorTimeline& timeline = entry.animation->slot_color_timelines[color_timeline_index];
-        if (timeline.slot_index < slots.size() &&
-            timeline.slot_index < data_->slots().size()) {
-            AnimationStateTimelineMode mode = AnimationStateTimelineMode::First;
-            (void)timeline_mode_at(entry, timeline_index, &mode);
-            SlotColor& current_color = slots[timeline.slot_index].color;
-            const SlotColor& setup_color = data_->slots()[timeline.slot_index].color;
-            const bool use_current_base = mode_uses_current_base(mode);
-
-            if (const std::optional<SlotColor> color =
-                    sample_color_timeline(
-                        timeline,
-                        sample_time,
-                        cursor_at(
-                            &sampling_context.color_last_keyframe_indices,
-                            color_timeline_index))) {
-                current_color.r = blend_timeline_scalar(
-                    current_color.r,
-                    setup_color.r,
-                    color->r,
-                    use_current_base,
-                    alpha);
-                current_color.g = blend_timeline_scalar(
-                    current_color.g,
-                    setup_color.g,
-                    color->g,
-                    use_current_base,
-                    alpha);
-                current_color.b = blend_timeline_scalar(
-                    current_color.b,
-                    setup_color.b,
-                    color->b,
-                    use_current_base,
-                    alpha);
-                current_color.a = blend_timeline_scalar(
-                    current_color.a,
-                    setup_color.a,
-                    color->a,
-                    use_current_base,
-                    alpha);
-            }
-        }
-        ++timeline_index;
-    }
+    const auto weight_of = [&](std::size_t index) {
+        AnimationStateTimelineMode mode = AnimationStateTimelineMode::First;
+        (void)timeline_mode_at(entry, index, &mode);
+        return TimelineWeight{alpha, mode_uses_current_base(mode)};
+    };
+    mix_color_timelines(
+        *data_,
+        entry.animation->slot_color_timelines,
+        sample_time,
+        &sampling_context.color_last_keyframe_indices,
+        timeline_index,
+        weight_of,
+        kLightColor,
+        &slots);
+    timeline_index += entry.animation->slot_color_timelines.size();
+    mix_color_timelines(
+        *data_,
+        entry.animation->slot_dark_color_timelines,
+        sample_time,
+        &sampling_context.dark_color_last_keyframe_indices,
+        timeline_index,
+        weight_of,
+        kDarkColor,
+        &slots);
+    timeline_index += entry.animation->slot_dark_color_timelines.size();
 
     for (std::size_t deform_timeline_index = 0;
          deform_timeline_index < entry.animation->mesh_deform_timelines.size();
@@ -1519,6 +1666,16 @@ void AnimationState::apply_current_timeline_values(
         }
         ++timeline_index;
     }
+
+    mix_constraint_timelines(
+        *data_,
+        entry,
+        sample_time,
+        &sampling_context,
+        timeline_index,
+        weight_of,
+        &skeleton.ik_constraint_states_,
+        &skeleton.transform_constraint_states_);
 }
 
 void AnimationState::apply_discrete_timelines(
@@ -1578,6 +1735,25 @@ void AnimationState::apply_discrete_timelines(
         skeleton.apply_slot_attachment_keyframe(timeline.slot_index, keyframe->attachment_name);
     }
 
+    const auto& ik_timelines = entry.animation->ik_constraint_timelines;
+    for (std::size_t index = 0; index < ik_timelines.size(); ++index) {
+        const std::size_t constraint_index = ik_timelines[index].constraint_index;
+        if (constraint_index >= skeleton.ik_constraint_states_.size() ||
+            !track_affects_constraint(
+                entry, data_->ik_constraints()[constraint_index].bone_indices)) {
+            continue;
+        }
+        if (const std::optional<IkConstraintState> sample = sample_ik_constraint_timeline(
+                ik_timelines[index],
+                sample_time,
+                cursor_at(&sampling_context.ik_constraint_last_keyframe_indices, index))) {
+            IkConstraintState& state = skeleton.ik_constraint_states_[constraint_index];
+            state.bend_positive = sample->bend_positive;
+            state.compress = sample->compress;
+            state.stretch = sample->stretch;
+        }
+    }
+
     if (const DrawOrderTimeline* draw_order_timeline = entry.animation->find_draw_order_timeline()) {
         if (const DrawOrderKeyframe* draw_order_keyframe = sample_draw_order_timeline(
                 *draw_order_timeline,
@@ -1598,6 +1774,8 @@ void AnimationState::capture_entry_snapshot(
     entry->snapshot_bone_poses = skeleton.bone_poses();
     entry->snapshot_slot_states = skeleton.slot_states();
     entry->snapshot_mesh_deforms = skeleton.mesh_deform_states();
+    entry->snapshot_ik_constraints = skeleton.ik_constraint_states();
+    entry->snapshot_transform_constraints = skeleton.transform_constraint_states();
     entry->snapshot_draw_order = skeleton.draw_order();
 }
 
@@ -1654,7 +1832,8 @@ double AnimationState::apply_mixing_from(
                 current_slot.color.g += (snapshot_slot.color.g - current_slot.color.g) * alpha;
                 current_slot.color.b += (snapshot_slot.color.b - current_slot.color.b) * alpha;
                 current_slot.color.a += (snapshot_slot.color.a - current_slot.color.a) * alpha;
-                current_slot.dark_color = snapshot_slot.dark_color;
+                current_slot.dark_color = detail::mix_dark_color(
+                    current_slot.dark_color, snapshot_slot.dark_color, alpha);
             }
         }
 
@@ -1672,6 +1851,30 @@ double AnimationState::apply_mixing_from(
                          current_deform.vertex_offsets[component_index]) *
                         alpha;
                 }
+            }
+        }
+
+        auto& ik_states = skeleton.ik_constraint_states_;
+        if (from->snapshot_ik_constraints.size() == ik_states.size()) {
+            for (std::size_t index = 0; index < ik_states.size(); ++index) {
+                IkConstraintState& current = ik_states[index];
+                IkConstraintState blended = from->snapshot_ik_constraints[index];
+                blended.mix = current.mix + (blended.mix - current.mix) * alpha;
+                blended.softness = current.softness + (blended.softness - current.softness) * alpha;
+                current = blended;
+            }
+        }
+
+        auto& transform_states = skeleton.transform_constraint_states_;
+        if (from->snapshot_transform_constraints.size() == transform_states.size()) {
+            for (std::size_t index = 0; index < transform_states.size(); ++index) {
+                TransformConstraintState& current = transform_states[index];
+                const TransformConstraintState& snapshot =
+                    from->snapshot_transform_constraints[index];
+                current.rotate_mix += (snapshot.rotate_mix - current.rotate_mix) * alpha;
+                current.translate_mix += (snapshot.translate_mix - current.translate_mix) * alpha;
+                current.scale_mix += (snapshot.scale_mix - current.scale_mix) * alpha;
+                current.shear_mix += (snapshot.shear_mix - current.shear_mix) * alpha;
             }
         }
 
@@ -1971,70 +2174,34 @@ double AnimationState::apply_mixing_from(
         ++timeline_index;
     }
 
-    for (std::size_t color_timeline_index = 0;
-         color_timeline_index < from->animation->slot_color_timelines.size();
-         ++color_timeline_index) {
-        const SlotColorTimeline& timeline = from->animation->slot_color_timelines[color_timeline_index];
+    const auto weight_of = [&](std::size_t index) {
         AnimationStateTimelineMode mode = AnimationStateTimelineMode::First;
         std::shared_ptr<TrackEntry> hold_mix;
-        (void)timeline_mode_at(*from, timeline_index, &mode, &hold_mix);
-        double alpha = alpha_mix;
-        switch (mode) {
-        case AnimationStateTimelineMode::Subsequent:
-        case AnimationStateTimelineMode::First:
-            alpha = alpha_mix;
-            break;
-        case AnimationStateTimelineMode::HoldSubsequent:
-        case AnimationStateTimelineMode::HoldFirst:
-            alpha = alpha_hold;
-            break;
-        case AnimationStateTimelineMode::HoldMix:
-            alpha = hold_mix_alpha(hold_mix, alpha_hold);
-            break;
-        }
-
+        (void)timeline_mode_at(*from, index, &mode, &hold_mix);
+        const double alpha = mixing_out_alpha(mode, hold_mix, alpha_mix, alpha_hold);
         from->total_alpha += alpha;
-        if (alpha > kEpsilon &&
-            timeline.slot_index < slots.size() &&
-            timeline.slot_index < data_->slots().size()) {
-            SlotColor& current_color = slots[timeline.slot_index].color;
-            const SlotColor& setup_color = data_->slots()[timeline.slot_index].color;
-            const bool use_current_base = mode_uses_current_base(mode);
-            if (const std::optional<SlotColor> color =
-                    sample_color_timeline(
-                        timeline,
-                        sample_time,
-                        cursor_at(
-                            &sampling_context.color_last_keyframe_indices,
-                            color_timeline_index))) {
-                current_color.r = blend_timeline_scalar(
-                    current_color.r,
-                    setup_color.r,
-                    color->r,
-                    use_current_base,
-                    alpha);
-                current_color.g = blend_timeline_scalar(
-                    current_color.g,
-                    setup_color.g,
-                    color->g,
-                    use_current_base,
-                    alpha);
-                current_color.b = blend_timeline_scalar(
-                    current_color.b,
-                    setup_color.b,
-                    color->b,
-                    use_current_base,
-                    alpha);
-                current_color.a = blend_timeline_scalar(
-                    current_color.a,
-                    setup_color.a,
-                    color->a,
-                    use_current_base,
-                    alpha);
-            }
-        }
-        ++timeline_index;
-    }
+        return TimelineWeight{alpha, mode_uses_current_base(mode)};
+    };
+    mix_color_timelines(
+        *data_,
+        from->animation->slot_color_timelines,
+        sample_time,
+        &sampling_context.color_last_keyframe_indices,
+        timeline_index,
+        weight_of,
+        kLightColor,
+        &slots);
+    timeline_index += from->animation->slot_color_timelines.size();
+    mix_color_timelines(
+        *data_,
+        from->animation->slot_dark_color_timelines,
+        sample_time,
+        &sampling_context.dark_color_last_keyframe_indices,
+        timeline_index,
+        weight_of,
+        kDarkColor,
+        &slots);
+    timeline_index += from->animation->slot_dark_color_timelines.size();
 
     for (std::size_t deform_timeline_index = 0;
          deform_timeline_index < from->animation->mesh_deform_timelines.size();
@@ -2098,6 +2265,18 @@ double AnimationState::apply_mixing_from(
         }
         ++timeline_index;
     }
+
+    mix_constraint_timelines(
+        *data_,
+        *from,
+        sample_time,
+        &sampling_context,
+        timeline_index,
+        weight_of,
+        &skeleton.ik_constraint_states_,
+        &skeleton.transform_constraint_states_);
+    timeline_index += from->animation->ik_constraint_timelines.size() +
+        from->animation->transform_constraint_timelines.size();
 
     if (from->animation->draw_order_timeline_data.has_value()) {
         AnimationStateTimelineMode mode = AnimationStateTimelineMode::First;

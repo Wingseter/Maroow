@@ -6,6 +6,7 @@
 #include <array>
 #include <cctype>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -34,6 +35,19 @@ constexpr std::int16_t kPsdChannelRed = 0;
 constexpr std::int16_t kPsdChannelGreen = 1;
 constexpr std::int16_t kPsdChannelBlue = 2;
 constexpr std::int16_t kPsdChannelAlpha = -1;
+constexpr std::int16_t kPsdChannelMask = -2;
+constexpr std::int16_t kPsdChannelRealUserMask = -3;
+// Bit 0, "position relative to layer" in Adobe's specification, only says that the mask is not
+// linked to its layer. Its rectangle is in canvas coordinates either way.
+constexpr std::uint8_t kPsdMaskDisabled = 0x02U;
+constexpr std::uint8_t kPsdMaskInverted = 0x04U;
+constexpr std::uint8_t kPsdMaskFromOtherData = 0x08U;
+constexpr std::uint8_t kPsdMaskHasParameters = 0x10U;
+constexpr std::uint8_t kPsdVectorMaskInverted = 0x01U;
+constexpr std::uint8_t kPsdVectorMaskDisabled = 0x04U;
+// 56 times the 300,000 pixels of the large document format. Keeps every sum of two
+// coordinates inside an int.
+constexpr int kPsdMaxCoordinate = 1 << 24;
 constexpr std::uint32_t kPsdSectionTypeOpenFolder = 1U;
 constexpr std::uint32_t kPsdSectionTypeClosedFolder = 2U;
 constexpr std::uint32_t kPsdSectionTypeBounding = 3U;
@@ -54,6 +68,43 @@ struct LayerChannelDescriptor {
     std::uint32_t data_length{0};
 };
 
+/// One mask of a layer record: a rectangle of values and one value for all the rest. As it is
+/// here, empty and white, it hides nothing.
+struct Mask {
+    int top{0};
+    int left{0};
+    int bottom{0};
+    int right{0};
+    std::uint8_t default_color{255U};
+    bool inverted{false};
+    /// Such a mask is left empty and white, whatever its channel holds.
+    bool switched_off{false};
+    /// One value for each pixel of the rectangle, row by row.
+    std::vector<std::uint8_t> values;
+};
+
+/// The mask block of a layer record.
+struct MaskBlock {
+    /// Channel -2: the user mask, or, if `rendered`, the vector mask as Photoshop drew it,
+    /// multiplied by the user mask when there is one.
+    Mask mask;
+    /// Channel -3: the user mask alone, when channel -2 holds both.
+    Mask real_user;
+    bool rendered{false};
+    std::uint8_t user_density{255U};
+    double user_feather{0.0};
+    std::uint8_t vector_density{255U};
+    double vector_feather{0.0};
+};
+
+/// What the import applies to a layer, or to every layer below a group.
+struct AppliedMask {
+    Mask mask;
+    std::uint8_t density{255U};
+    /// Why the import cannot show what Photoshop shows. Empty when it can.
+    std::string refusal;
+};
+
 struct LayerRecord {
     std::string name;
     int top{0};
@@ -61,6 +112,12 @@ struct LayerRecord {
     int bottom{0};
     int right{0};
     bool visible{true};
+    /// A fill or shape layer: its pixels are drawn from a colour, a gradient or a pattern.
+    bool fill_layer{false};
+    /// The record has the path of a vector mask that is switched on and hides something.
+    bool has_vector_path{false};
+    MaskBlock mask_block;
+    AppliedMask applied_mask;
     LayerSectionType section_type{LayerSectionType::Regular};
     std::vector<LayerChannelDescriptor> channels;
     std::vector<std::uint8_t> rgba8;
@@ -101,10 +158,6 @@ struct ParsedPsdDocument {
     std::vector<ParsedLayer> layers;
 };
 
-Value make_boolean_value(bool value) {
-    return Value(value, kGeneratedLocation);
-}
-
 Value make_number_value(double value) {
     return Value(value, kGeneratedLocation);
 }
@@ -119,22 +172,6 @@ Value make_array_value(Value::Array values = {}) {
 
 Value make_object_value(Value::Object values = {}) {
     return Value(std::move(values), kGeneratedLocation);
-}
-
-bool checked_add(std::size_t lhs, std::size_t rhs, std::size_t* sum_out) {
-    if (rhs > std::numeric_limits<std::size_t>::max() - lhs) {
-        return false;
-    }
-    *sum_out = lhs + rhs;
-    return true;
-}
-
-bool checked_multiply(std::size_t lhs, std::size_t rhs, std::size_t* product_out) {
-    if (lhs != 0U && rhs > std::numeric_limits<std::size_t>::max() / lhs) {
-        return false;
-    }
-    *product_out = lhs * rhs;
-    return true;
 }
 
 std::optional<std::string> read_bytes(
@@ -197,6 +234,28 @@ std::optional<std::string> read_i32(Cursor* cursor, std::int32_t* value_out) {
         return error;
     }
     *value_out = static_cast<std::int32_t>(bits);
+    return std::nullopt;
+}
+
+std::optional<std::string> read_u8(Cursor* cursor, std::uint8_t* value_out) {
+    const std::uint8_t* bytes = nullptr;
+    if (const auto error = read_bytes(cursor, 1U, &bytes)) {
+        return error;
+    }
+    *value_out = bytes[0];
+    return std::nullopt;
+}
+
+std::optional<std::string> read_f64(Cursor* cursor, double* value_out) {
+    const std::uint8_t* bytes = nullptr;
+    if (const auto error = read_bytes(cursor, 8U, &bytes)) {
+        return error;
+    }
+    std::uint64_t bits = 0U;
+    for (std::size_t index = 0; index < 8U; ++index) {
+        bits = (bits << 8U) | bytes[index];
+    }
+    std::memcpy(value_out, &bits, sizeof(bits));
     return std::nullopt;
 }
 
@@ -276,35 +335,42 @@ std::optional<std::string> decode_packbits_row(
     return std::nullopt;
 }
 
+/// Reads one channel of `width` x `height` values. `data_length` is what the record declares
+/// for it, compression word included. A size that this much data, or the rest of the file,
+/// cannot hold is refused before memory is reserved for it.
 std::optional<std::string> decode_channel(
     Cursor* cursor,
     int width,
     int height,
+    std::uint32_t data_length,
     std::vector<std::uint8_t>* bytes_out) {
-    if (width < 0 || height < 0) {
-        return "PSD layer dimensions must not be negative.";
-    }
-
     std::uint16_t compression = 0U;
     if (const auto error = read_u16(cursor, &compression)) {
         return error;
     }
-
-    std::size_t pixel_count = 0U;
-    if (!checked_multiply(
-            static_cast<std::size_t>(width),
-            static_cast<std::size_t>(height),
-            &pixel_count)) {
-        return "PSD layer channel buffer overflowed size_t.";
+    if (compression > 1U) {
+        return "PSD channel compression must be raw or PackBits RLE.";
     }
-    bytes_out->assign(pixel_count, 0U);
+
+    const std::uint64_t columns = static_cast<std::uint64_t>(width);
+    const std::uint64_t rows = static_cast<std::uint64_t>(height);
+    const std::uint64_t pixel_count = columns * rows;
+    // PackBits takes two bytes for the length of a row and two for every 128 equal values.
+    const std::uint64_t least_data =
+        compression == 0U ? pixel_count : rows * (2U + 2U * ((columns + 127U) / 128U));
+    if (least_data + 2U > data_length || least_data > cursor->bytes->size() - cursor->offset) {
+        return "the channel data is too short for its " + std::to_string(width) + " x " +
+            std::to_string(height) + " pixels.";
+    }
+    bytes_out->assign(static_cast<std::size_t>(pixel_count), 0U);
 
     if (compression == 0U) {
         if (pixel_count == 0U) {
             return std::nullopt;
         }
         const std::uint8_t* channel_bytes = nullptr;
-        if (const auto error = read_bytes(cursor, pixel_count, &channel_bytes)) {
+        if (const auto error =
+                read_bytes(cursor, static_cast<std::size_t>(pixel_count), &channel_bytes)) {
             return error;
         }
         std::copy(
@@ -312,10 +378,6 @@ std::optional<std::string> decode_channel(
             channel_bytes + static_cast<std::ptrdiff_t>(pixel_count),
             bytes_out->begin());
         return std::nullopt;
-    }
-
-    if (compression != 1U) {
-        return "PSD channel compression must be raw or PackBits RLE.";
     }
 
     std::vector<std::uint16_t> row_lengths(static_cast<std::size_t>(height), 0U);
@@ -358,6 +420,275 @@ bool is_fully_transparent(const std::vector<std::uint8_t>& rgba8) {
     return true;
 }
 
+bool coordinates_in_range(int top, int left, int bottom, int right) {
+    for (const int value : {top, left, bottom, right}) {
+        if (value < -kPsdMaxCoordinate || value > kPsdMaxCoordinate) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Names a record in a message.
+std::string describe(const LayerRecord& layer) {
+    return std::string("PSD ") +
+        (layer.section_type == LayerSectionType::Regular ? "layer" : "group") + " '" +
+        layer.name + "'";
+}
+
+bool is_empty(const Mask& mask) {
+    return mask.bottom <= mask.top || mask.right <= mask.left;
+}
+
+bool can_hide(const Mask& mask) {
+    return !is_empty(mask) || mask.default_color != 255U;
+}
+
+/// The value of a mask at a pixel of the canvas.
+std::uint8_t mask_value(const Mask& mask, int x, int y) {
+    if (x < mask.left || x >= mask.right || y < mask.top || y >= mask.bottom) {
+        return mask.default_color;
+    }
+    const std::size_t width = static_cast<std::size_t>(mask.right - mask.left);
+    return mask.values[(static_cast<std::size_t>(y - mask.top) * width) +
+                       static_cast<std::size_t>(x - mask.left)];
+}
+
+std::optional<std::string> read_rectangle(
+    Cursor* cursor,
+    int* top,
+    int* left,
+    int* bottom,
+    int* right) {
+    for (int* side : {top, left, bottom, right}) {
+        std::int32_t value = 0;
+        if (const auto error = read_i32(cursor, &value)) {
+            return error;
+        }
+        *side = value;
+    }
+    return std::nullopt;
+}
+
+/// Reads the mask block of a layer record, its length included. Files hold it as: rectangle,
+/// default colour, flags; then, only when the record lists channel -3, the flags, default
+/// colour and rectangle of the "real" user mask; then, only when the flags say so, one byte
+/// that tells which of user density, user feather, vector density and vector feather follow;
+/// then padding. (Adobe's specification lists the parameters before the real mask.)
+std::optional<std::string> read_mask_block(
+    Cursor* cursor,
+    bool has_real_channel,
+    MaskBlock* block_out) {
+    std::uint32_t length = 0U;
+    if (const auto error = read_u32(cursor, &length)) {
+        return error;
+    }
+    if (length == 0U) {
+        return std::nullopt;
+    }
+    const std::size_t block_end = cursor->offset + static_cast<std::size_t>(length);
+    if (length < 20U || block_end > cursor->bytes->size()) {
+        return "PSD layer mask data had an unexpected size.";
+    }
+
+    Mask& mask = block_out->mask;
+    std::uint8_t flags = 0U;
+    if (const auto error =
+            read_rectangle(cursor, &mask.top, &mask.left, &mask.bottom, &mask.right)) {
+        return error;
+    }
+    if (const auto error = read_u8(cursor, &mask.default_color)) {
+        return error;
+    }
+    if (const auto error = read_u8(cursor, &flags)) {
+        return error;
+    }
+    Mask& real = block_out->real_user;
+    std::uint8_t real_flags = 0U;
+    if (has_real_channel && length >= 36U) {
+        if (const auto error = read_u8(cursor, &real_flags)) {
+            return error;
+        }
+        if (const auto error = read_u8(cursor, &real.default_color)) {
+            return error;
+        }
+        if (const auto error =
+                read_rectangle(cursor, &real.top, &real.left, &real.bottom, &real.right)) {
+            return error;
+        }
+    }
+    if ((flags & kPsdMaskHasParameters) != 0U && cursor->offset < block_end) {
+        std::uint8_t present = 0U;
+        if (const auto error = read_u8(cursor, &present)) {
+            return error;
+        }
+        if ((present & 0x01U) != 0U) {
+            if (const auto error = read_u8(cursor, &block_out->user_density)) {
+                return error;
+            }
+        }
+        if ((present & 0x02U) != 0U) {
+            if (const auto error = read_f64(cursor, &block_out->user_feather)) {
+                return error;
+            }
+        }
+        if ((present & 0x04U) != 0U) {
+            if (const auto error = read_u8(cursor, &block_out->vector_density)) {
+                return error;
+            }
+        }
+        if ((present & 0x08U) != 0U) {
+            if (const auto error = read_f64(cursor, &block_out->vector_feather)) {
+                return error;
+            }
+        }
+    }
+    if (cursor->offset > block_end) {
+        return "PSD layer mask data overran its block.";
+    }
+    cursor->offset = block_end;
+
+    block_out->rendered = (flags & kPsdMaskFromOtherData) != 0U;
+    mask.inverted = (flags & kPsdMaskInverted) != 0U;
+    real.inverted = (real_flags & kPsdMaskInverted) != 0U;
+    if ((flags & kPsdMaskDisabled) != 0U) {
+        mask = Mask{};
+        mask.switched_off = true;
+    }
+    if ((real_flags & kPsdMaskDisabled) != 0U) {
+        real = Mask{};
+        real.switched_off = true;
+    }
+    return std::nullopt;
+}
+
+/// Whether the block of a vector mask hides anything: a version, flags, and records of 26
+/// bytes that hold its path. It does not when it is switched off, nor when the path has no
+/// subpath (selectors 0 to 5) and says that the mask starts out filled (selector 8).
+bool vector_mask_hides(const std::uint8_t* block, std::size_t length) {
+    const std::uint8_t flags = block[7];
+    bool has_subpath = false;
+    bool filled = false;
+    for (std::size_t offset = 8U; offset + 26U <= length; offset += 26U) {
+        const std::uint8_t selector = block[offset + 1U];
+        if (selector <= 5U) {
+            has_subpath = true;
+        } else if (selector == 8U) {
+            filled = block[offset + 3U] != 0U;
+        }
+    }
+    const bool inverted = (flags & kPsdVectorMaskInverted) != 0U;
+    return (flags & kPsdVectorMaskDisabled) == 0U && (has_subpath || filled == inverted);
+}
+
+/// The mask that a channel of a record holds, if the import reads it. Channel -3 only counts
+/// beside the pixels of a fill layer: for the others, channel -2 holds the same mask.
+Mask* mask_of_channel(LayerRecord* layer, std::int16_t channel_id) {
+    Mask* mask = nullptr;
+    if (channel_id == kPsdChannelMask) {
+        mask = &layer->mask_block.mask;
+    } else if (channel_id == kPsdChannelRealUserMask && layer->fill_layer) {
+        mask = &layer->mask_block.real_user;
+    }
+    return mask != nullptr && !mask->switched_off ? mask : nullptr;
+}
+
+/// Whether the pixels of a fill layer are cut by its vector mask already. Photoshop writes
+/// them so, while ImageReady wrote the full rectangle: then they are more opaque than the
+/// vector mask somewhere. It shows where channel -2, the product of both masks, is 0, because
+/// the vector mask is below 255 / user there.
+bool pixels_hold_vector_mask(const LayerRecord& layer) {
+    // Files have at most 1 where the pixels hold the mask, and 255 where they do not.
+    constexpr int kFaintAlpha = 8;
+    if (layer.rgba8.empty()) {
+        return true;
+    }
+    std::size_t alpha_index = 3U;
+    for (int y = layer.top; y < layer.bottom; ++y) {
+        for (int x = layer.left; x < layer.right; ++x) {
+            const int user = mask_value(layer.mask_block.real_user, x, y);
+            if (mask_value(layer.mask_block.mask, x, y) == 0U &&
+                (layer.rgba8[alpha_index] - kFaintAlpha) * user > 255) {
+                return false;
+            }
+            alpha_index += 4U;
+        }
+    }
+    return true;
+}
+
+/// Chooses what the import applies for a record whose channels are read. A density lifts a
+/// mask towards white, which works only where a channel holds just the mask that it belongs
+/// to. Whatever would leave a layer different from what Photoshop shows is a `refusal`.
+AppliedMask choose_mask(LayerRecord* layer) {
+    MaskBlock& block = layer->mask_block;
+    Mask& user_mask = block.rendered ? block.real_user : block.mask;
+    const bool has_user_mask = can_hide(user_mask);
+    // The parameters of a mask that is not there do not count.
+    if (!has_user_mask) {
+        block.user_density = 255U;
+        block.user_feather = 0.0;
+    }
+    if (!block.rendered && !layer->has_vector_path) {
+        block.vector_density = 255U;
+        block.vector_feather = 0.0;
+    }
+
+    AppliedMask applied;
+    bool density_lost = false;
+    if (block.rendered && !(layer->fill_layer && pixels_hold_vector_mask(*layer))) {
+        applied.mask = std::move(block.mask);
+        applied.density = block.vector_density;
+        density_lost =
+            has_user_mask && (block.user_density < 255U || block.vector_density < 255U);
+    } else {
+        applied.mask = std::move(user_mask);
+        applied.density = block.user_density;
+        density_lost = block.vector_density < 255U;
+    }
+
+    std::string reason;
+    if (!block.rendered && layer->has_vector_path && !layer->fill_layer) {
+        reason = "a vector mask that the file holds only as a path, which the import does not "
+                 "draw. Save the file with \"Maximize Compatibility\" or rasterize the vector "
+                 "mask in Photoshop, then import again.";
+    } else if (applied.mask.inverted) {
+        reason = "a mask that is marked as inverted, an old flag that the import does not "
+                 "read. Apply the mask in Photoshop, then import again.";
+    } else if (!(block.user_feather <= 0.0) || !(block.vector_feather <= 0.0)) {
+        reason = "a mask with a feather, which the import does not reproduce. Set the "
+                 "feather to 0 or apply the mask in Photoshop, then import again.";
+    } else if (density_lost) {
+        reason = "a mask with a density below 100 % that the import cannot reproduce. Set "
+                 "the density to 100 % or apply the mask in Photoshop, then import again.";
+    }
+    if (!reason.empty()) {
+        applied.refusal = describe(*layer) + " has " + reason;
+    }
+    return applied;
+}
+
+/// Multiplies the alpha of a layer's pixels by a mask, or says why the import cannot.
+std::optional<std::string> apply_mask(const AppliedMask& applied, LayerRecord* layer) {
+    if (!applied.refusal.empty()) {
+        return applied.refusal;
+    }
+    if (!can_hide(applied.mask)) {
+        return std::nullopt;
+    }
+    std::size_t alpha_index = 3U;
+    for (int y = layer->top; y < layer->bottom; ++y) {
+        for (int x = layer->left; x < layer->right; ++x) {
+            const unsigned hidden = 255U - mask_value(applied.mask, x, y);
+            const unsigned value = 255U - (((hidden * applied.density) + 127U) / 255U);
+            std::uint8_t& alpha = layer->rgba8[alpha_index];
+            alpha = static_cast<std::uint8_t>(((alpha * value) + 127U) / 255U);
+            alpha_index += 4U;
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<std::string> parse_layer_records(
     Cursor* cursor,
     std::uint32_t layer_info_length,
@@ -377,26 +708,10 @@ std::optional<std::string> parse_layer_records(
     layers.reserve(layer_total);
     for (std::size_t layer_index = 0; layer_index < layer_total; ++layer_index) {
         LayerRecord layer;
-        std::int32_t top = 0;
-        std::int32_t left = 0;
-        std::int32_t bottom = 0;
-        std::int32_t right = 0;
-        if (const auto error = read_i32(cursor, &top)) {
+        if (const auto error =
+                read_rectangle(cursor, &layer.top, &layer.left, &layer.bottom, &layer.right)) {
             return error;
         }
-        if (const auto error = read_i32(cursor, &left)) {
-            return error;
-        }
-        if (const auto error = read_i32(cursor, &bottom)) {
-            return error;
-        }
-        if (const auto error = read_i32(cursor, &right)) {
-            return error;
-        }
-        layer.top = top;
-        layer.left = left;
-        layer.bottom = bottom;
-        layer.right = right;
 
         std::uint16_t channel_count = 0U;
         if (const auto error = read_u16(cursor, &channel_count)) {
@@ -441,11 +756,13 @@ std::optional<std::string> parse_layer_records(
             return "PSD layer record extra data overran the file.";
         }
 
-        std::uint32_t layer_mask_length = 0U;
-        if (const auto error = read_u32(cursor, &layer_mask_length)) {
-            return error;
-        }
-        if (const auto error = skip_bytes(cursor, layer_mask_length)) {
+        const bool has_real_channel = std::any_of(
+            layer.channels.begin(),
+            layer.channels.end(),
+            [](const LayerChannelDescriptor& channel) {
+                return channel.id == kPsdChannelRealUserMask;
+            });
+        if (const auto error = read_mask_block(cursor, has_real_channel, &layer.mask_block)) {
             return error;
         }
 
@@ -499,6 +816,12 @@ std::optional<std::string> parse_layer_records(
                 } else if (section_type == kPsdSectionTypeBounding) {
                     layer.section_type = LayerSectionType::GroupEnd;
                 }
+            } else if (key == "SoCo" || key == "GdFl" || key == "PtFl" || key == "vscg") {
+                layer.fill_layer = true;
+            } else if ((key == "vmsk" || key == "vsms") && block_length >= 8U) {
+                layer.has_vector_path = vector_mask_hides(
+                    cursor->bytes->data() + static_cast<std::ptrdiff_t>(cursor->offset),
+                    block_length);
             }
 
             cursor->offset = block_end;
@@ -508,45 +831,76 @@ std::optional<std::string> parse_layer_records(
             return "PSD layer record extra data did not parse cleanly.";
         }
 
+        if (!coordinates_in_range(layer.top, layer.left, layer.bottom, layer.right)) {
+            return describe(layer) + " lies outside the supported coordinates.";
+        }
+        for (const std::int16_t channel_id : {kPsdChannelMask, kPsdChannelRealUserMask}) {
+            const Mask* mask = mask_of_channel(&layer, channel_id);
+            if (mask != nullptr &&
+                !coordinates_in_range(mask->top, mask->left, mask->bottom, mask->right)) {
+                return describe(layer) + " has a mask outside the supported coordinates.";
+            }
+        }
         layers.push_back(std::move(layer));
     }
 
     for (LayerRecord& layer : layers) {
         const int width = std::max(layer.right - layer.left, 0);
         const int height = std::max(layer.bottom - layer.top, 0);
-        std::size_t pixel_count = 0U;
-        if (!checked_multiply(
-                static_cast<std::size_t>(width),
-                static_cast<std::size_t>(height),
-                &pixel_count)) {
-            return "PSD layer pixel buffer overflowed size_t.";
-        }
-
-        layer.rgba8.assign(pixel_count * 4U, 0U);
-        if (pixel_count > 0U) {
-            for (std::size_t pixel_index = 0U; pixel_index < pixel_count; ++pixel_index) {
-                layer.rgba8[(pixel_index * 4U) + 3U] = 255U;
-            }
-        }
+        const std::size_t pixel_count =
+            static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
 
         for (const LayerChannelDescriptor& channel : layer.channels) {
             const std::size_t channel_start = cursor->offset;
-            std::vector<std::uint8_t> channel_bytes;
-            if (const auto error = decode_channel(cursor, width, height, &channel_bytes)) {
-                return error;
-            }
-
-            if (cursor->offset - channel_start != channel.data_length) {
-                return "PSD layer channel length did not match its declared size.";
-            }
-
-            if (channel.id != kPsdChannelRed &&
-                channel.id != kPsdChannelGreen &&
-                channel.id != kPsdChannelBlue &&
-                channel.id != kPsdChannelAlpha) {
+            Mask* mask = mask_of_channel(&layer, channel.id);
+            const auto channel_error = [&](const std::string& reason) {
+                return describe(layer) + (mask != nullptr ? ", mask: " : ": ") + reason;
+            };
+            const bool is_color = channel.id == kPsdChannelRed ||
+                channel.id == kPsdChannelGreen ||
+                channel.id == kPsdChannelBlue ||
+                channel.id == kPsdChannelAlpha;
+            const int channel_width =
+                mask != nullptr ? std::max(mask->right - mask->left, 0) : width;
+            const int channel_height =
+                mask != nullptr ? std::max(mask->bottom - mask->top, 0) : height;
+            // Without pixels, some programs leave out even the compression word.
+            const bool is_absent =
+                channel.data_length == 0U && (channel_width == 0 || channel_height == 0);
+            if ((mask == nullptr && !is_color) || is_absent) {
+                if (const auto error = skip_bytes(cursor, channel.data_length)) {
+                    return channel_error(*error);
+                }
                 continue;
             }
 
+            std::vector<std::uint8_t> channel_bytes;
+            if (const auto error = decode_channel(
+                    cursor,
+                    channel_width,
+                    channel_height,
+                    channel.data_length,
+                    &channel_bytes)) {
+                return channel_error(*error);
+            }
+            // Some programs pad a channel to an even length.
+            const std::size_t used = cursor->offset - channel_start;
+            if (channel.data_length != used && channel.data_length != used + (used % 2U)) {
+                return channel_error("the channel length did not match its declared size.");
+            }
+            cursor->offset = channel_start + channel.data_length;
+            if (mask != nullptr) {
+                mask->values = std::move(channel_bytes);
+                continue;
+            }
+
+            // Reserved only now that one channel of this size was read from the file.
+            if (layer.rgba8.empty()) {
+                layer.rgba8.assign(pixel_count * 4U, 0U);
+                for (std::size_t pixel_index = 0U; pixel_index < pixel_count; ++pixel_index) {
+                    layer.rgba8[(pixel_index * 4U) + 3U] = 255U;
+                }
+            }
             const std::size_t rgba_component =
                 channel.id == kPsdChannelRed   ? 0U :
                 channel.id == kPsdChannelGreen ? 1U :
@@ -556,6 +910,14 @@ std::optional<std::string> parse_layer_records(
                 layer.rgba8[(pixel_index * 4U) + rgba_component] = channel_bytes[pixel_index];
             }
         }
+
+        for (const std::int16_t channel_id : {kPsdChannelMask, kPsdChannelRealUserMask}) {
+            const Mask* mask = mask_of_channel(&layer, channel_id);
+            if (mask != nullptr && !is_empty(*mask) && mask->values.empty()) {
+                return describe(layer) + " has a mask but not the channel that holds it.";
+            }
+        }
+        layer.applied_mask = choose_mask(&layer);
     }
 
     if (cursor->offset > layer_info_end) {
@@ -731,10 +1093,12 @@ std::optional<std::string> parse_psd_document(
     parsed.height = static_cast<int>(height);
 
     std::vector<std::size_t> active_groups;
+    // The mask of each group of `parsed.groups`.
+    std::vector<const AppliedMask*> group_masks;
     // Counts the open groups from the outermost hidden one on. Nothing in it is imported.
     std::size_t hidden_group_depth = 0U;
     for (std::size_t record_index = 0; record_index < records.size(); ++record_index) {
-        const LayerRecord& record = records[record_index];
+        LayerRecord& record = records[record_index];
         if (record.section_type == LayerSectionType::GroupEnd) {
             if (hidden_group_depth > 0U) {
                 --hidden_group_depth;
@@ -762,6 +1126,7 @@ std::optional<std::string> parse_psd_document(
             }
             group.path.push_back(group.original_name);
             parsed.groups.push_back(std::move(group));
+            group_masks.push_back(&record.applied_mask);
             active_groups.push_back(parsed.groups.size() - 1U);
             continue;
         }
@@ -771,6 +1136,17 @@ std::optional<std::string> parse_psd_document(
         const bool visible = record.visible && hidden_group_depth == 0U;
         if (layer_width == 0 || layer_height == 0 || record.rgba8.empty() || !visible ||
             is_fully_transparent(record.rgba8)) {
+            continue;
+        }
+        if (const auto error = apply_mask(record.applied_mask, &record)) {
+            return error;
+        }
+        for (const std::size_t group_index : active_groups) {
+            if (const auto error = apply_mask(*group_masks[group_index], &record)) {
+                return error;
+            }
+        }
+        if (is_fully_transparent(record.rgba8)) {
             continue;
         }
 
@@ -786,7 +1162,7 @@ std::optional<std::string> parse_psd_document(
         layer.top = record.top;
         layer.width = layer_width;
         layer.height = layer_height;
-        layer.rgba8 = record.rgba8;
+        layer.rgba8 = std::move(record.rgba8);
         layer.stack_order = record.stack_order;
         parsed.layers.push_back(std::move(layer));
 

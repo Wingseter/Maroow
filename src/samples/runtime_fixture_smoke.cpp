@@ -322,7 +322,7 @@ BoneWorldTransform reference_compose_world_transform(
         double scale = (pa * pa) + (pc * pc);
         double parent_rotation = 0.0;
         if (scale > 1e-4) {
-            scale = std::abs(pa * pd * skeleton_scale_y - pb * skeleton_scale_x * pc) / scale;
+            scale = std::abs(pa * pd / skeleton_scale_y - pb / skeleton_scale_x * pc) / scale;
             pb = pc * scale;
             pd = pa * scale;
             parent_rotation = std::atan2(pc, pa) * 180.0 / kPi;

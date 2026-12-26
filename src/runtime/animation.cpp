@@ -13,41 +13,34 @@ namespace marrow::runtime {
 
 struct CubicBezierLookupTable {
     std::array<AnimationScalar, 64U> parameter_by_alpha{};
+    /// Whether the table alone misses the curve by more than `kCubicBezierLutTolerance`.
+    bool refine{false};
 };
 
 namespace {
 
 constexpr AnimationScalar kTimelineKeyEpsilon = 1e-6f;
 constexpr std::size_t kCubicBezierLutSize = 64U;
+constexpr double kCubicBezierLutTolerance = 1e-4;
 
 template <typename T>
 T clamp_unit(T value) {
     return std::clamp<T>(value, static_cast<T>(0), static_cast<T>(1));
 }
 
-AnimationScalar sample_cubic_component(
-    AnimationScalar control_point_1,
-    AnimationScalar control_point_2,
-    AnimationScalar t) {
-    const AnimationScalar inverse_t = 1.0f - t;
-    return 3.0f * inverse_t * inverse_t * t * control_point_1 +
-           3.0f * inverse_t * t * t * control_point_2 + t * t * t;
+template <typename T>
+T sample_cubic_component(T control_point_1, T control_point_2, T t) {
+    const T inverse_t = T(1) - t;
+    return T(3) * inverse_t * inverse_t * t * control_point_1 +
+           T(3) * inverse_t * t * t * control_point_2 + t * t * t;
 }
 
-double sample_cubic_component_precise(double control_point_1, double control_point_2, double t) {
-    const double inverse_t = 1.0 - t;
-    return 3.0 * inverse_t * inverse_t * t * control_point_1 +
-           3.0 * inverse_t * t * t * control_point_2 + t * t * t;
-}
-
-double sample_cubic_derivative_precise(
-    double control_point_1,
-    double control_point_2,
-    double t) {
-    const double inverse_t = 1.0 - t;
-    return 3.0 * inverse_t * inverse_t * control_point_1 +
-           6.0 * inverse_t * t * (control_point_2 - control_point_1) +
-           3.0 * t * t * (1.0 - control_point_2);
+template <typename T>
+T sample_cubic_derivative(T control_point_1, T control_point_2, T t) {
+    const T inverse_t = T(1) - t;
+    return T(3) * inverse_t * inverse_t * control_point_1 +
+           T(6) * inverse_t * t * (control_point_2 - control_point_1) +
+           T(3) * t * t * (T(1) - control_point_2);
 }
 
 double solve_cubic_bezier_parameter_precise(
@@ -56,7 +49,7 @@ double solve_cubic_bezier_parameter_precise(
     double t = alpha;
 
     for (int iteration = 0; iteration < 8; ++iteration) {
-        const double x = sample_cubic_component_precise(
+        const double x = sample_cubic_component(
                              static_cast<double>(cubic_bezier.cx1),
                              static_cast<double>(cubic_bezier.cx2),
                              t) -
@@ -65,7 +58,7 @@ double solve_cubic_bezier_parameter_precise(
             return t;
         }
 
-        const double derivative = sample_cubic_derivative_precise(
+        const double derivative = sample_cubic_derivative(
             static_cast<double>(cubic_bezier.cx1),
             static_cast<double>(cubic_bezier.cx2),
             t);
@@ -81,7 +74,7 @@ double solve_cubic_bezier_parameter_precise(
     double upper = 1.0;
     t = alpha;
     for (int iteration = 0; iteration < 32; ++iteration) {
-        const double x = sample_cubic_component_precise(
+        const double x = sample_cubic_component(
             static_cast<double>(cubic_bezier.cx1),
             static_cast<double>(cubic_bezier.cx2),
             t);
@@ -162,6 +155,23 @@ const CubicBezierLookupTable* lookup_cubic_bezier_table(
         table->parameter_by_alpha[index] =
             static_cast<AnimationScalar>(solve_cubic_bezier_parameter_precise(cubic_bezier, alpha));
     }
+    // A curve that starts or ends steeply bends too much between two entries.
+    const auto value_at = [&](double t) {
+        return sample_cubic_component(
+            static_cast<double>(cubic_bezier.cy1), static_cast<double>(cubic_bezier.cy2), t);
+    };
+    for (std::size_t index = 0; index + 1U < kCubicBezierLutSize && !table->refine; ++index) {
+        const double alpha = (static_cast<double>(index) + 0.5) /
+            static_cast<double>(kCubicBezierLutSize - 1U);
+        const double from_table =
+            (static_cast<double>(table->parameter_by_alpha[index]) +
+             static_cast<double>(table->parameter_by_alpha[index + 1U])) *
+            0.5;
+        table->refine =
+            std::abs(value_at(from_table) -
+                     value_at(solve_cubic_bezier_parameter_precise(cubic_bezier, alpha))) >
+            kCubicBezierLutTolerance;
+    }
 
     const CubicBezierLookupTable* result = table.get();
     cache.emplace(key, std::move(table));
@@ -170,6 +180,7 @@ const CubicBezierLookupTable* lookup_cubic_bezier_table(
 
 AnimationScalar sample_cubic_parameter_lut(
     const CubicBezierLookupTable& lookup_table,
+    const CubicBezierControlPoints& cubic_bezier,
     AnimationScalar alpha) {
     const AnimationScalar scaled =
         clamp_unit(alpha) * static_cast<AnimationScalar>(kCubicBezierLutSize - 1U);
@@ -178,9 +189,27 @@ AnimationScalar sample_cubic_parameter_lut(
         kCubicBezierLutSize - 1U);
     const std::size_t upper_index = std::min(lower_index + 1U, kCubicBezierLutSize - 1U);
     const AnimationScalar fraction = scaled - static_cast<AnimationScalar>(lower_index);
-    const AnimationScalar lower = lookup_table.parameter_by_alpha[lower_index];
-    const AnimationScalar upper = lookup_table.parameter_by_alpha[upper_index];
-    return lower + (upper - lower) * fraction;
+    AnimationScalar lower = lookup_table.parameter_by_alpha[lower_index];
+    AnimationScalar upper = lookup_table.parameter_by_alpha[upper_index];
+    AnimationScalar t = lower + (upper - lower) * fraction;
+    if (!lookup_table.refine) {
+        return t;
+    }
+
+    // Newton steps. One that leaves the two entries is replaced by the middle between them.
+    for (int iteration = 0; iteration < 8; ++iteration) {
+        const AnimationScalar error =
+            sample_cubic_component(cubic_bezier.cx1, cubic_bezier.cx2, t) - alpha;
+        if (std::abs(error) <= 1e-6f) {
+            break;
+        }
+        (error < 0.0f ? lower : upper) = t;
+        const AnimationScalar slope =
+            sample_cubic_derivative(cubic_bezier.cx1, cubic_bezier.cx2, t);
+        const AnimationScalar next = slope > 1e-6f ? t - error / slope : lower;
+        t = next > lower && next < upper ? next : (lower + upper) * 0.5f;
+    }
+    return t;
 }
 
 std::vector<double> widen_vertex_offsets(const std::vector<AnimationScalar>& vertex_offsets) {
@@ -239,7 +268,10 @@ void SamplingContext::reset() {
     shear_last_keyframe_indices.clear();
     attachment_last_keyframe_indices.clear();
     color_last_keyframe_indices.clear();
+    dark_color_last_keyframe_indices.clear();
     deform_last_keyframe_indices.clear();
+    ik_constraint_last_keyframe_indices.clear();
+    transform_constraint_last_keyframe_indices.clear();
     draw_order_last_keyframe_index = 0;
 }
 
@@ -282,7 +314,7 @@ AnimationScalar Interpolation::transform_scalar(AnimationScalar alpha) const {
         return alpha >= 1.0f ? 1.0f : 0.0f;
     case InterpolationKind::CubicBezier: {
         const AnimationScalar t = cubic_bezier_lut_ != nullptr
-            ? sample_cubic_parameter_lut(*cubic_bezier_lut_, alpha)
+            ? sample_cubic_parameter_lut(*cubic_bezier_lut_, cubic_bezier_, alpha)
             : static_cast<AnimationScalar>(solve_cubic_bezier_parameter_precise(
                   cubic_bezier_,
                   static_cast<double>(alpha)));
@@ -355,17 +387,13 @@ std::optional<VectorSample> sample_vector_timeline_impl(
     const AnimationScalar range = current.time - previous.time;
     const AnimationScalar alpha =
         range > 0.0f ? (sample_time - previous.time) / range : 0.0f;
-        return VectorSample{
-        static_cast<double>(interpolate_value_scalar(
-            previous.x,
-            current.x,
-            previous.interpolation,
-            alpha)),
-        static_cast<double>(interpolate_value_scalar(
-            previous.y,
-            current.y,
-            previous.interpolation,
-            alpha)),
+    const auto eased_x = static_cast<AnimationScalar>(previous.interpolation.transform(alpha));
+    const auto eased_y = previous.interpolation_y.has_value()
+        ? static_cast<AnimationScalar>(previous.interpolation_y->transform(alpha))
+        : eased_x;
+    return VectorSample{
+        static_cast<double>(previous.x + (current.x - previous.x) * eased_x),
+        static_cast<double>(previous.y + (current.y - previous.y) * eased_y),
     };
 }
 
@@ -393,6 +421,35 @@ const Keyframe* sample_stepped_keyframe(
             last_keyframe_index,
             kTimelineKeyEpsilon);
     return &keyframes[cursor];
+}
+
+/// The key at or before a time, the key after it, and how far the curve has come between them.
+template <typename Keyframe>
+struct KeyframeSegment {
+    const Keyframe* from{nullptr};
+    const Keyframe* to{nullptr};
+    AnimationScalar alpha{0.0f};
+
+    AnimationScalar mix(AnimationScalar from_value, AnimationScalar to_value) const {
+        return from_value + (to_value - from_value) * alpha;
+    }
+};
+
+/// Both keys are the last one from its time on, and null when there is no key.
+template <typename Keyframe>
+KeyframeSegment<Keyframe> sample_keyframe_segment(
+    const std::vector<Keyframe>& keyframes,
+    double time,
+    std::size_t* last_keyframe_index) {
+    const Keyframe* from = sample_stepped_keyframe(keyframes, time, last_keyframe_index);
+    if (from == nullptr || from == &keyframes.back()) {
+        return {from, from, 0.0f};
+    }
+    const Keyframe* to = from + 1;
+    const AnimationScalar range = to->time - from->time;
+    const AnimationScalar alpha =
+        range > 0.0f ? (static_cast<AnimationScalar>(time) - from->time) / range : 0.0f;
+    return {from, to, static_cast<AnimationScalar>(from->interpolation.transform(alpha))};
 }
 
 std::optional<double> sample_rotate_timeline(
@@ -541,6 +598,39 @@ std::optional<std::vector<double>> sample_deform_timeline(
             alpha)));
     }
     return vertex_offsets;
+}
+
+std::optional<IkConstraintState> sample_ik_constraint_timeline(
+    const IkConstraintTimeline& timeline,
+    double time,
+    std::size_t* last_keyframe_index) {
+    const auto segment = sample_keyframe_segment(timeline.keyframes, time, last_keyframe_index);
+    if (segment.from == nullptr) {
+        return std::nullopt;
+    }
+    const IkConstraintState& from = segment.from->state;
+    const IkConstraintState& to = segment.to->state;
+    IkConstraintState state = from;
+    state.mix = segment.mix(from.mix, to.mix);
+    state.softness = segment.mix(from.softness, to.softness);
+    return state;
+}
+
+std::optional<TransformConstraintState> sample_transform_constraint_timeline(
+    const TransformConstraintTimeline& timeline,
+    double time,
+    std::size_t* last_keyframe_index) {
+    const auto segment = sample_keyframe_segment(timeline.keyframes, time, last_keyframe_index);
+    if (segment.from == nullptr) {
+        return std::nullopt;
+    }
+    const TransformConstraintState& from = segment.from->state;
+    const TransformConstraintState& to = segment.to->state;
+    return TransformConstraintState{
+        segment.mix(from.rotate_mix, to.rotate_mix),
+        segment.mix(from.translate_mix, to.translate_mix),
+        segment.mix(from.scale_mix, to.scale_mix),
+        segment.mix(from.shear_mix, to.shear_mix)};
 }
 
 const DrawOrderKeyframe* sample_draw_order_timeline(

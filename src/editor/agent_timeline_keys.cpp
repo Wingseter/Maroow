@@ -246,6 +246,10 @@ json::Value timeline_keys_value(
                 object->emplace("x", runtime_number_value({key.x}));
                 object->emplace("y", runtime_number_value({key.y}));
                 object->emplace("interpolation", timeline_interpolation_value(key.interpolation));
+                if (key.interpolation_y.has_value()) {
+                    object->emplace(
+                        "interpolation_y", timeline_interpolation_value(*key.interpolation_y));
+                }
             };
         if (const auto* timeline = animation.find_rotate_timeline(index)) {
             append_lane(

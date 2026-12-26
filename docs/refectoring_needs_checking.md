@@ -10,6 +10,8 @@
 
 아래 점검 본문은 수정 전 상태를 설명하는 기록으로 보존한다. 현재 구현 상태는 이 절과 실행 기록을 기준으로 구분한다.
 
+> 2026-12-26: Phase 1에서 고친 Python MCP 서버와 transport, 그 테스트는 `marrow mcp`로 대체되어 삭제됐다. 아래의 `tools/mcp/` 경로는 그때의 것이다.
+
 **Phase 1 — MCP transport safety: 구현 및 로컬 회귀 검증 완료.**
 
 - `tools/mcp/marrow_client.py`로 SDK 비의존 transport를 추출했다. 기존 `from server import MarrowClient`는 유지한다.

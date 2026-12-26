@@ -60,6 +60,10 @@ Value build_transform_keyframes_value(
             keyframe_object.emplace("angle", make_number_value(keyframe.angle));
         }
         keyframe_object.emplace("curve", build_interpolation_value(keyframe.interpolation));
+        if (keyframe.interpolation_y.has_value()) {
+            keyframe_object.emplace(
+                "curve_y", build_interpolation_value(*keyframe.interpolation_y));
+        }
         emit_curve_intent(&keyframe_object, keyframe.curve_mode, keyframe.curve_driver);
         keyframes.push_back(make_object_value(std::move(keyframe_object)));
     }

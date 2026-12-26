@@ -2,7 +2,7 @@
 
 An open-source 2D skeletal animation toolchain, aiming to be a Spine Pro
 alternative: a C++17 runtime with a C ABI, a Dear ImGui / SDL3 / Sokol editor,
-and an MCP server that lets agents drive the editor.
+and an MCP server (`marrow mcp`) through which agents read, edit and draw a project.
 
 ## Working here
 
@@ -19,9 +19,9 @@ constraints: when you find a better design, build it and update the document.
 | `src/runtime`, `src/c_api` | Skeleton, animation, constraints, `.mskl` / `.mbin` / `.matl` loading, C ABI. Independent of the editor and renderer |
 | `src/renderer` | sokol_gfx scene renderer and shaders |
 | `src/editor` | `marrow_editor`, the UI-free library (project, session, authoring, diagnostics, agent dispatch), plus the ImGui app in `shell_*` |
-| `src/cli` | `marrow`, the command that reads, edits and draws a project without a window |
+| `src/cli` | `marrow`, the command that reads, edits and draws a project without a window, and serves all that to MCP clients (`marrow mcp`) |
 | `src/samples`, `src/tests` | CLIs, smoke tests, unit tests |
-| `tools/mcp` | Python MCP server mirroring the operation registry in `src/editor/agent_dispatch.cpp` |
+| `tools/mcp` | The check of `marrow mcp` with the MCP SDK, run by hand |
 | `assets/fixtures` | Sample rigs and projects; `player_idle.marrow` is the main end-to-end one |
 
 Project edits go through `EditorSession` / `EditTransaction`, so the GUI and

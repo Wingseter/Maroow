@@ -159,16 +159,16 @@ loaders already enforce and exactly the condition that makes the runtime's
 `X(t) = alpha` inverse well posed; the primitive independently rejects any
 out-of-range or non-finite value atomically, testing finiteness before range so
 NaN cannot slip through. Finite y overshoot is preserved. The same mutation is
-exposed to the Agent registry and the Python MCP facade as
-`timeline.set_interpolation`, calling the identical primitive, which is what
-makes their behaviour structurally rather than coincidentally the same.
+exposed to agents as `timeline.set_interpolation`, calling the identical
+primitive, which is what makes its behaviour structurally rather than
+coincidentally the same.
 
 MAR-170 adds six fixed curve presets on top of that primitive without adding an
 operation. Linear, Stepped, Ease `[0.25, 0.1, 0.25, 1]`, Ease-In
 `[0.42, 0, 1, 1]`, Ease-Out `[0, 0, 0.58, 1]`, and Ease-In-Out
 `[0.42, 0, 0.58, 1]` are source constants declared once in
-`include/marrow/editor/authoring.hpp`, and the GUI, the Agent, and the MCP
-facade all reach them through the same `set_keyframe_interpolation()` call, so
+`include/marrow/editor/authoring.hpp`, and the GUI and the agents reach them
+through the same `set_keyframe_interpolation()` call, so
 `timeline.set_interpolation` simply gained four string tokens. Applying a preset
 writes every compatible key in the current timeline selection as one previewed
 transaction and one undo entry; the GUI skips easing-free lanes and reports the
@@ -250,6 +250,10 @@ names the pair. The threshold is `min(spacing, original_gap)` rather than a flat
 millisecond, which says exactly what is meant: a gap that satisfied the spacing
 must still satisfy it, and a gap that was already tighter must not get tighter,
 so an imported timeline already carrying a sub-millisecond gap stays editable.
+One such gap may get tighter: a jump, which is a stepped transform key less than a
+millisecond before the next one, as the Spine import writes it. It shrinks with the
+keys around it for as long as its two times can be told apart. Otherwise no clip
+with a jump could be made shorter.
 The same principle turns MAR-172's loop pin into a rejection here: pinning one
 key while the rest scale would produce a shape that is not a scale for any
 ratio. Tied event keys move together as a consequence of the mapping being a

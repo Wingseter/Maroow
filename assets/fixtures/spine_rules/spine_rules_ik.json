@@ -1,0 +1,193 @@
+{
+ "skeleton": {
+  "hash": "rules",
+  "spine": "4.2.22",
+  "x": -300,
+  "y": -100,
+  "width": 600,
+  "height": 500
+ },
+ "bones": [
+  {
+   "name": "root"
+  },
+  {
+   "name": "hip",
+   "parent": "root",
+   "y": 200
+  },
+  {
+   "name": "upper",
+   "parent": "hip",
+   "length": 100,
+   "rotation": -90
+  },
+  {
+   "name": "lower",
+   "parent": "upper",
+   "x": 100,
+   "length": 80
+  },
+  {
+   "name": "foot",
+   "parent": "root",
+   "x": 30,
+   "y": 60
+  },
+  {
+   "name": "arm",
+   "parent": "root",
+   "x": -200,
+   "y": 200,
+   "length": 120
+  },
+  {
+   "name": "hand-goal",
+   "parent": "root",
+   "x": -120,
+   "y": 260
+  }
+ ],
+ "slots": [
+  {
+   "name": "none",
+   "bone": "root"
+  }
+ ],
+ "skins": [
+  {
+   "name": "default"
+  }
+ ],
+ "ik": [
+  {
+   "name": "leg-ik",
+   "order": 0,
+   "bones": [
+    "upper",
+    "lower"
+   ],
+   "target": "foot",
+   "bendPositive": false
+  },
+  {
+   "name": "arm-ik",
+   "order": 1,
+   "bones": [
+    "arm"
+   ],
+   "target": "hand-goal",
+   "mix": 0
+  }
+ ],
+ "animations": {
+  "mix": {
+   "ik": {
+    "arm-ik": [
+     {
+      "mix": 0,
+      "curve": [
+       0.25,
+       0,
+       0.75,
+       1,
+       0.333,
+       0,
+       0.667,
+       0
+      ]
+     },
+     {
+      "time": 1
+     }
+    ]
+   }
+  },
+  "soft": {
+   "ik": {
+    "leg-ik": [
+     {
+      "bendPositive": false
+     },
+     {
+      "time": 1,
+      "softness": 60,
+      "bendPositive": false
+     }
+    ]
+   },
+   "bones": {
+    "foot": {
+     "translate": [
+      {},
+      {
+       "time": 1,
+       "x": 60,
+       "y": -40
+      }
+     ]
+    }
+   }
+  },
+  "bend": {
+   "ik": {
+    "leg-ik": [
+     {
+      "bendPositive": false
+     },
+     {
+      "time": 0.5
+     }
+    ]
+   }
+  },
+  "late": {
+   "ik": {
+    "arm-ik": [
+     {
+      "time": 0.5
+     }
+    ]
+   },
+   "bones": {
+    "hip": {
+     "translate": [
+      {},
+      {
+       "time": 1,
+       "x": 10
+      }
+     ]
+    }
+   }
+  },
+  "stretch": {
+   "ik": {
+    "arm-ik": [
+     {
+      "stretch": true
+     }
+    ]
+   },
+   "bones": {
+    "hand-goal": {
+     "translate": [
+      {
+       "x": -300,
+       "y": 40
+      }
+     ]
+    }
+   }
+  },
+  "compress": {
+   "ik": {
+    "arm-ik": [
+     {
+      "compress": true
+     }
+    ]
+   }
+  }
+ }
+}

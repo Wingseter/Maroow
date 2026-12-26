@@ -77,14 +77,33 @@ void remove_animation_mixing_references(Value* root, std::string_view animation_
 
 namespace project_detail {
 
+void apply_constraint_lifecycle_to_animation(
+    Value* animation,
+    const ConstraintLifecycleOperation& operation) {
+    const std::string key(constraint_family_json_key(operation.family));
+    Value* tracks = marrow::runtime::json::find_member(*animation, key);
+    if (tracks == nullptr || !tracks->is_object()) {
+        return;
+    }
+    auto track = tracks->as_object().extract(operation.name);
+    if (operation.kind == ConstraintLifecycleKind::Rename && !track.empty()) {
+        track.key() = operation.new_name;
+        tracks->as_object().insert(std::move(track));
+    }
+    if (tracks->as_object().empty()) {
+        animation->as_object().erase(key);
+    }
+}
+
 /**
  * @brief Applies the ordered lifecycle records to a runtime document (Phase A).
  *
  * Runs over the four root constraint arrays *and* over every
- * `skins[*].<family>` name array, because skins reference constraints by name
- * and `parse_skin_scope_members()` fails the whole load on an unresolvable one.
- * A rename that missed a skin, or a delete that left one behind, would produce
- * a project that still saves and can never be opened again.
+ * `skins[*].<family>` name array and `animations.*.<family>` track, because
+ * skins and animations reference constraints by name and the runtime fails the
+ * whole load on an unresolvable one. A rename that missed one of them, or a
+ * delete that left one behind, would produce a project that still saves and can
+ * never be opened again.
  *
  * `build_project_runtime_document()` is public and can be called without the
  * validator, so this is defensive: an unresolvable operation is a no-op and the
@@ -169,6 +188,14 @@ void apply_constraint_lifecycle_operations(
                 if (names.empty()) {
                     skin_value.as_object().erase(key);
                 }
+            }
+        }
+
+        // Referrer 2: the constraint's tracks.
+        Value* animations = marrow::runtime::json::find_member(*root, "animations");
+        if (animations != nullptr && animations->is_object()) {
+            for (auto& animation : animations->as_object()) {
+                apply_constraint_lifecycle_to_animation(&animation.second, operation);
             }
         }
 

@@ -20,10 +20,12 @@ constexpr std::string_view kIntroduction = R"(marrow reads and edits a Marrow pr
   marrow undo <project.marrow> [--dry-run] [--lock-wait <seconds>]
   marrow render <project.marrow> [key=value ...] [--lock-wait <seconds>]
   marrow editor.describe <project.marrow> [--lock-wait <seconds>]
+  marrow mcp [<project.marrow>]
 
 Arguments: a value is read as JSON, and as plain text when it is not JSON:
   bone=spine  time=0.25  'slots=["a","b"]'  attachment=null
   Text that is also JSON, such as a bone named 12, goes through --args '{"bone":"12"}'.
+  --args - reads the JSON object from standard input.
   marrow help <operation> prints the arguments an operation takes, as a JSON Schema.
 
 Output: one line of JSON. "ok" says whether it worked, "scene_delta" is the result and
@@ -33,9 +35,8 @@ Exit code: 0 done; 1 refused or failed, and neither the project file nor the pro
   and nothing was run.
 
 Saving: an edit saves the project by itself, and "saved" names the file and a backup of what
-  it held before; "saved":null means that nothing was written. With --dry-run it reports
-  what would change and writes nothing. Use --dry-run even where a schema lists a dry_run
-  argument.
+  it held before, of which the newest 20 stay; "saved":null means that nothing was written.
+  With --dry-run it reports what would change and writes nothing.
 Taking back: marrow undo <project> takes back the last marrow edit, and the one before
   it when called again, as long as nobody else changed the project in between. It may be
   another agent's: --dry-run shows what would be taken back.
@@ -47,6 +48,9 @@ With the editor open: marrow works on what the editor holds, unsaved changes inc
   the person looks at.
 Waiting: up to 30 seconds for another marrow edit of the same project and for a busy
   editor; --lock-wait changes that.
+For an MCP client: marrow mcp serves these commands as four tools over standard input and
+  output. There --dry-run is the argument dry_run, --lock-wait is lock_wait, the key=value
+  arguments are the members of args, and marrow run is the operation batch.
 )";
 
 struct CliCommand {
@@ -100,7 +104,7 @@ constexpr std::array<CliCommand, 4> kCliCommands{{
          "sheet":{"type":"boolean","default":false,"description":"Also write one image with all poses side by side, in reading order. It may be up to 4096 pixels wide."},
          "frame":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,
              "description":"Centre x, centre y and side length of the view, in world units."},
-         "out":{"type":"string","description":"Directory for the PNGs. Default: a new temporary one."}
+         "out":{"type":"string","description":"Directory for the PNGs. Default: a new temporary one. A relative path starts from the directory that marrow, or the MCP server, was started in."}
          }})json"},
     {"editor.describe",
      "inspection",
@@ -145,14 +149,13 @@ json::Value help_value(
     std::string_view category,
     bool mutating,
     std::string_view description,
-    std::string_view args_schema_json) {
-    json::LoadResult schema = json::parse_document(args_schema_json);
+    json::Value args_schema) {
     json::Value::Object help;
     help.emplace("name", json::Value(std::string(name), {}));
     help.emplace("category", json::Value(std::string(category), {}));
     help.emplace("mutating", json::Value(mutating, {}));
     help.emplace("description", json::Value(std::string(description), {}));
-    help.emplace("args", std::move(schema.document.value().root));
+    help.emplace("args", std::move(args_schema));
     return json::Value(std::move(help), {});
 }
 
@@ -226,7 +229,7 @@ std::optional<json::Value> command_help(std::string_view name) {
             command->category,
             command->mutating,
             command->description,
-            command->args_schema_json);
+            json::parse_document(command->args_schema_json).document.value().root);
     }
     const editor::AgentOperationDescriptor* operation = find_operation(name);
     const editor::AgentOperationDoc* doc = editor::find_agent_operation_doc(name);
@@ -236,7 +239,7 @@ std::optional<json::Value> command_help(std::string_view name) {
             operation->category,
             operation->mutating,
             doc->description,
-            doc->args_schema_json);
+            editor::agent_operation_args_schema(*doc));
     }
     return std::nullopt;
 }

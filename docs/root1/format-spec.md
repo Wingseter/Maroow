@@ -197,8 +197,9 @@ applied when drawing and is never part of the `uvs`.
 The runtime currently supports timeline families for:
 
 - Bone rotate, translate, scale, shear, and inherit.
-- Slot attachment and slot color.
+- Slot attachment, slot color, and slot dark color.
 - Mesh deform.
+- The values of IK and transform constraints.
 - Draw order.
 - Events.
 
@@ -207,7 +208,8 @@ the authored clip boundary rather than another timeline:
 
 - The value must be finite, non-negative, and no shorter than the animation's inferred duration.
 - Inferred duration is the greatest last-key time across bone rotate/inherit/translate/scale/shear,
-  slot attachment/color, mesh deform, draw-order, and event timelines.
+  slot attachment/color/dark color, mesh deform, IK and transform constraint, draw-order, and event
+  timelines.
 - A pose-identical single key at a non-zero time still authors that timeline boundary and contributes
   to inference; constant-timeline pruning is limited to identity keys at time zero.
 - Validation compares the stored runtime timing values exactly; it does not apply an epsilon,
@@ -246,6 +248,77 @@ by clamping, so `X(t) = t` exactly and the inverse is the identity. The same
 algebra bounds `cy1` and `cy2` into `[0, 1]`, so an automatic curve can never
 overshoot either. No field and no version changes as a result.
 
+A `translate`, `scale` or `shear` key, in a `.mskl` and in a project, may hold a second curve
+`curve_y` in the same encodings. Then y goes to the next key by `curve_y` and x by `curve`.
+Without it both go by `curve`. The editor sets one curve for a key and removes `curve_y` then.
+
+A value jumps where a stepped key lies right before another key. The Spine import writes such a
+key where the time of a Spine curve runs back. It lasts 0.00001 s, or a millionth of its time
+where that is longer.
+
+#### Slot color tracks
+
+`slots.<slot>` in an animation may hold two color tracks. A `color` key has `r`, `g`, `b` and
+`a` from 0 to 1. A `dark` key has `r`, `g` and `b`, the second color of the two-color tint:
+
+```json
+"animations": {
+  "shoot": {
+    "slots": {
+      "smoke": {
+        "color": [{ "time": 0, "r": 1, "g": 0.8, "b": 0.4, "a": 1 }],
+        "dark": [
+          { "time": 0, "r": 0.4, "g": 0.1, "b": 0, "curve": [0.25, 0, 0.75, 1] },
+          { "time": 0.5, "r": 0, "g": 0, "b": 0 }
+        ]
+      }
+    }
+  }
+}
+```
+
+The numbers of a key go to the next key by its one `curve`, and both tracks mix alike between
+animations and layers. A slot can have a `dark` track only when it has a `dark` color in its
+setup; otherwise the load fails.
+
+#### Deform tracks
+
+`deform.<slot>.<attachment>` in an animation holds the deform keys of a mesh. The `vertices` of a
+key are one x and y offset for each vertex, in the axes of every bone that carries the vertex.
+The track has no skin: it moves the mesh of that slot and name in each skin, and the linked
+meshes that take its deform keys, as long as they have as many vertices as the keys. An
+attachment of that name with another number of vertices stays as it is.
+
+#### Constraint tracks
+
+`ik` and `transform` in an animation hold the tracks of the constraints of that kind, by name:
+
+```json
+"animations": {
+  "jump": {
+    "ik": {
+      "front-foot-ik": [
+        { "time": 0, "mix": 1, "curve": [0.25, 0, 0.75, 1] },
+        { "time": 0.4, "mix": 0, "bendPositive": false }
+      ]
+    },
+    "transform": {
+      "board": [{ "time": 0, "translateMix": 1 }]
+    }
+  }
+}
+```
+
+An IK key may set `mix`, `softness`, `bendPositive`, `compress` and `stretch`, a transform key
+`rotateMix`, `translateMix`, `scaleMix` and `shearMix`, within the limits of the constraint
+itself. What a key leaves out has the constraint's own value at that key. The numbers go from
+key to key by one `curve`; `bendPositive`, `compress` and `stretch` hold until the next key. A
+name that no constraint of the kind has fails the load, and so does a track without keys.
+
+While animations mix, or a layer has an `alpha` below 1, the numbers mix like a slot color and
+the flags switch like an attachment: at the end of the mix. A layer that is limited to some
+bones moves a constraint only when it holds all bones of that constraint.
+
 ### `mixing`
 
 The current runtime reads:
@@ -272,16 +345,38 @@ Optional root arrays:
 
 These arrays mirror the runtime structs in `include/marrow/runtime/skeleton.hpp` and are exported directly from editor project edits.
 
-Constraints of one kind are evaluated in array order, the kinds in a fixed order: `path`,
-`transform`, `ik`, `physics`.
+`ik`, `path` and `transform` constraints are solved by rising `order`, a whole number that is 0
+when it is left out. Constraints with the same `order` follow each other by kind (`path`,
+`transform`, `ik`), then by their place in the array. `physics` constraints come last. Each
+constraint sees what the ones before it have moved.
 
-A transform constraint moves the rotation, translation, scale and shear of a bone from its
-own pose towards the goal by one mix each, `rotateMix`, `translateMix`, `scaleMix` and
-`shearMix`: `pose + (goal - pose) * mix`. The goal is the world position of the `source` bone
-and its local rotation, scale and shear, each plus the constraint's `offset`; a rotation
-takes the shorter way. A mix may be any finite number: 0 has no effect, 1 reaches the goal,
--1 goes the same distance the other way. The mixes of `ik`, `path` and `physics` constraints
-stay within 0 to 1.
+A transform constraint moves its `bones` towards the `source` bone by one mix each,
+`rotateMix`, `translateMix`, `scaleMix` and `shearMix`: `pose + (goal - pose) * mix`. A
+rotation takes the shorter way. A mix may be any finite number: 0 has no effect, 1 reaches the
+goal, -1 goes the same distance the other way. The mixes of `ik`, `path` and `physics`
+constraints stay within 0 to 1. `space` says what is mixed:
+
+- `"local"`, the default: the goal is the world position of the source and its local rotation,
+  scale and shear, each plus the constraint's `offset`. The offsets `x` and `y` are world axes.
+- `"world"`, the rule of Spine, which a Spine import writes: the world transform of the bone
+  goes towards that of the source.
+  - Rotation: the goal is the direction of the source's x axis plus the offset `rotation`.
+    Both axes of the bone turn.
+  - Position: the goal is the point `x`, `y` of the offset, measured along the source's axes,
+    so it turns and grows with the source.
+  - Scale: the goals for the lengths of the bone's axes are the lengths of the source's axes
+    plus the offsets `scaleX` and `scaleY`.
+  - Shear: the goal for the angle between the bone's axes is the one between the source's
+    axes plus the offset `shearY`. Only the y axis turns, and only for a `shearMix` above 0.
+  - The offsets `rotation` and `shearY` count the other way where the source is mirrored. The
+    offset `shearX` is not used.
+  - A way longer than half a turn, for the rotation and for the shear, becomes one turn shorter,
+    but only one. What is left can still be longer than half a turn, and a mix takes its part of
+    that. An `ik` constraint counts the same way from the rotation of the bone, with all turns
+    that its animation has given it.
+
+  Every bone starts from where it stood before the constraint, also below another bone of the
+  same constraint. A bone whose parent has a scale of 0 stays as it is.
 
 ### Parameter/deformer runtime sections
 
@@ -705,6 +800,9 @@ Operational notes:
 - The `AKEY` packed duration and 16-bit key-time quantization use the effective
   explicit-or-inferred duration. The packed value is never used to infer whether the source authored
   the optional field; authored presence comes only from the generic document payload.
+- A rotate or translate track that the packed numbers cannot follow within the tolerances of the
+  export, such as one with a `curve_y` or with a jump that packing would move in time, has no
+  packed channel. It is read from the generic document payload.
 - Use `inspect_skeleton_binary()` or `marrow_inspect --compare` to validate JSON/binary equivalence and packed-animation metadata.
 
 ## `.marrow`
@@ -899,8 +997,8 @@ byte-identically and behaves identically.
   data and the boundary is created beside it rather than promoted from it.
 - **The contract.** For every opted-in lane, the last key sits at
   `float32(duration)` exactly; its every value component equals the lane's first
-  key's corresponding component bit for bit; its `curve` — and its `curve_mode`
-  and `curve_driver` — equal the first key's bit for bit; and no other key of the
+  key's corresponding component bit for bit; its `curve` — and its `curve_y`,
+  `curve_mode` and `curve_driver` — equal the first key's bit for bit; and no other key of the
   lane is within one millisecond of the boundary. Synchronization is
   one-directional: the key at time zero is authored and always wins.
 - **Load validation**, each rejection carrying a JSON path such as
@@ -999,6 +1097,9 @@ the keyframe's own family owns:
 | `rotate` | `angle` |
 | `translate`, `scale`, `shear` | `x`, `y` |
 | slot color | `r`, `g`, `b`, `a` |
+
+The derived easing is for every number of the key, so making a key automatic
+removes its `curve_y`.
 
 Mesh deform, draw-order, event, and slot-attachment keyframes carry **no** curve
 mode at all. A deform key's value is a vertex-offset vector with no canonical
@@ -1162,11 +1263,11 @@ Current editor constraint-authoring payload:
 - `physics`
 - `operations` (optional, MAR-177)
 
-The export path translates the four family sections directly into runtime root-level constraint arrays.
+The export path translates the four family sections directly into runtime root-level constraint arrays. An edit sets its members on the base constraint of the same name; members that the editor does not know, such as `order` and `space`, stay as they are.
 
 #### `constraint_edits.operations`
 
-The four family sections are **upsert** vectors, and the merge that applies them has exactly two verbs: replace a root-array element whose `name` matches, and append when none does. That vocabulary can say "this constraint now has these values" and "there is one more constraint"; it cannot say "this constraint is now called something else" or "this constraint is gone" — least of all for a constraint that lives in the base `.mskl`, which the project cannot reach by upsert at all.
+The four family sections are **upsert** vectors, and the merge that applies them has exactly two verbs: change the root-array element whose `name` matches, and append when none does. That vocabulary can say "this constraint now has these values" and "there is one more constraint"; it cannot say "this constraint is now called something else" or "this constraint is gone" — least of all for a constraint that lives in the base `.mskl`, which the project cannot reach by upsert at all.
 
 MAR-177 adds `operations`: an **ordered** array of rename and delete records, applied over the base document **before** the four upsert merges.
 
@@ -1207,7 +1308,7 @@ Carrying the *other* op's key is rejected rather than ignored, because a silentl
 
 The middle row needs both halves: an upsert whose name also exists in the base is *shadowing* it, so erasing only the upsert resurrects the base constraint, and renaming only the upsert leaves the base constraint standing beside the renamed one.
 
-**Materialization** rewrites the root family array *and* every `skins[*].<family>` reference, because skins name constraints and the runtime fails the whole load on an unresolvable one — an unpruned reference makes the exported rig unopenable, not merely wrong. A rename never moves an element and a delete never reorders the survivors, so evaluation order (which is array order) is preserved. When a delete empties a family array, at the root or inside a skin, the **key is erased** rather than left as `[]`: the runtime rejects an empty family array outright (`"<family> constraints must not be empty when provided"`).
+**Materialization** rewrites the root family array *and* every `skins[*].<family>` reference and `animations.*.<family>` track, because skins and animations name constraints and the runtime fails the whole load on an unresolvable one — an unpruned reference makes the exported rig unopenable, not merely wrong. The records apply to the base skeleton only: an animation that the project itself creates (`animation_edits`) uses the current names, and a rename or delete rewrites it at once. A rename never moves an element and a delete never reorders the survivors, so constraints with the same `order` are still solved in the same sequence. When a delete empties a family array, at the root or inside a skin, the **key is erased** rather than left as `[]`: the runtime rejects an empty family array outright (`"<family> constraints must not be empty when provided"`).
 
 The section is **omitted entirely when the record list is empty**, so every project written before MAR-177 serializes byte-identically. It is editor-only: it never enters `.mskl` or `.mbin`, and `.mskl` v1, `.mbin` v2, and C ABI v1 are unchanged.
 

@@ -603,6 +603,19 @@ std::pair<AnimationStorageStats, AnimationStorageStats> accumulate_animation_sto
     }
 
     AnimationStorageStats legacy;
+    // Dark color and constraint tracks are newer than the legacy layout and count the same in both.
+    const auto add_newer_timelines = [&](const auto& timelines) {
+        stats.timeline_count += timelines.size();
+        legacy.bytes += timelines.size() * sizeof(timelines.front());
+        for (const auto& timeline : timelines) {
+            stats.keyframe_count += timeline.keyframes.size();
+            legacy.bytes += timeline.keyframes.size() * sizeof(timeline.keyframes.front());
+        }
+    };
+    add_newer_timelines(animation.slot_dark_color_timelines);
+    add_newer_timelines(animation.ik_constraint_timelines);
+    add_newer_timelines(animation.transform_constraint_timelines);
+    stats.bytes += legacy.bytes;
     legacy.timeline_count = stats.timeline_count;
     legacy.keyframe_count = stats.keyframe_count;
     legacy.bytes +=

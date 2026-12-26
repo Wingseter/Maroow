@@ -1550,15 +1550,16 @@ std::optional<LoadError> parse_interpolation(
     const Document& document,
     const Value& keyframe_value,
     std::string_view keyframe_path,
-    runtime::Interpolation* interpolation_out) {
+    runtime::Interpolation* interpolation_out,
+    std::string_view member = "curve") {
     *interpolation_out = runtime::Interpolation::linear();
 
-    const Value* curve_value = find_optional_member(keyframe_value, "curve");
+    const Value* curve_value = find_optional_member(keyframe_value, member);
     if (curve_value == nullptr) {
         return std::nullopt;
     }
 
-    const std::string curve_path = std::string(keyframe_path) + ".curve";
+    const std::string curve_path = std::string(keyframe_path) + "." + std::string(member);
     if (curve_value->is_string()) {
         const std::string& curve_name = curve_value->as_string();
         if (curve_name == "linear") {
@@ -1747,6 +1748,17 @@ std::optional<LoadError> parse_transform_keyframes(
         if (const auto error = parse_interpolation(
                 document, keyframe_value, keyframe_path, &keyframe.interpolation)) {
             return error;
+        }
+        if (is_vector_channel(channel) &&
+            find_optional_member(keyframe_value, "curve_y") != nullptr) {
+            if (const auto error = parse_interpolation(
+                    document,
+                    keyframe_value,
+                    keyframe_path,
+                    &keyframe.interpolation_y.emplace(),
+                    "curve_y")) {
+                return error;
+            }
         }
         if (const auto error = parse_curve_intent(
                 document,
