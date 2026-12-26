@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <iomanip>
 #include <iostream>
@@ -444,6 +445,31 @@ bool validate_reimport(
 
 namespace mar188 {
 
+/** @brief A mask of a layer record: its part of the mask block and its channel. */
+struct SynthMask {
+    int left{0};
+    int top{0};
+    int width{0};
+    int height{0};
+    std::uint8_t default_color{0};
+    /** Bit 0 not linked, 1 switched off, 2 inverted, 3 from other data, 4 has parameters. */
+    std::uint8_t flags{0};
+    /** The data of the channel, its compression word included. */
+    std::vector<std::uint8_t> channel;
+};
+
+/** @brief What the record of a layer or a group can hold besides pixels. */
+struct SynthExtras {
+    /** Channel -2. */
+    std::optional<SynthMask> mask;
+    /** Channel -3, for a record that has `mask` too. */
+    std::optional<SynthMask> real_mask;
+    /** The byte that tells which parameters of the masks follow, then those. */
+    std::vector<std::uint8_t> mask_parameters;
+    /** Additional layer information, as `info_block` makes it. */
+    std::vector<std::uint8_t> info;
+};
+
 /** @brief One layer to synthesise. Groups are implied by `group_path`. A list of them
  *  starts with the layer on top. */
 struct SynthLayer {
@@ -457,6 +483,9 @@ struct SynthLayer {
     std::uint8_t green{0};
     std::uint8_t blue{0};
     bool hidden{false};
+    /** One value for each pixel, row by row. Empty: opaque. */
+    std::vector<std::uint8_t> alpha;
+    SynthExtras extras;
 };
 
 void push_u16(std::vector<std::uint8_t>* out, std::uint16_t value) {
@@ -494,6 +523,69 @@ void push_pascal_string(std::vector<std::uint8_t>* out, const std::string& value
     }
 }
 
+/** @brief A block of additional layer information. */
+std::vector<std::uint8_t> info_block(const char* key, const std::vector<std::uint8_t>& data = {}) {
+    std::vector<std::uint8_t> out;
+    push_signature(&out, "8BIM");
+    push_signature(&out, key);
+    push_u32(&out, static_cast<std::uint32_t>(data.size()));
+    out.insert(out.end(), data.begin(), data.end());
+    return out;
+}
+
+/** @brief The block of a vector mask, which holds it as a path. `flags`: bit 0 inverted, 1 not
+ *  linked, 2 switched off. `key`: `vmsk` or `vsms`. */
+std::vector<std::uint8_t> vector_mask_block(
+    std::uint32_t flags,
+    bool starts_filled,
+    bool has_subpath,
+    const char* key = "vmsk") {
+    std::vector<std::uint8_t> data;
+    push_u32(&data, 3U);  // version
+    push_u32(&data, flags);
+    const auto push_record = [&data](std::uint16_t selector, std::uint16_t value) {
+        push_u16(&data, selector);
+        push_u16(&data, value);
+        data.insert(data.end(), 22U, 0U);
+    };
+    push_record(6U, 0U);  // path fill rule
+    push_record(8U, starts_filled ? 1U : 0U);
+    if (has_subpath) {
+        push_record(0U, 3U);  // closed, of three knots
+        for (int knot = 0; knot < 3; ++knot) {
+            push_record(1U, static_cast<std::uint16_t>(knot * 64));
+        }
+    }
+    return info_block(key, data);
+}
+
+/** @brief The mask block of a record in the order in which Photoshop writes it. */
+void push_mask_block(std::vector<std::uint8_t>* out, const SynthExtras& extras) {
+    std::vector<std::uint8_t> block;
+    const auto push_rectangle = [&block](const SynthMask& mask) {
+        for (const int side :
+             {mask.top, mask.left, mask.top + mask.height, mask.left + mask.width}) {
+            push_i32(&block, side);
+        }
+    };
+    if (extras.mask.has_value()) {
+        push_rectangle(*extras.mask);
+        block.push_back(extras.mask->default_color);
+        block.push_back(extras.mask->flags);
+        if (extras.real_mask.has_value()) {
+            block.push_back(extras.real_mask->flags);
+            block.push_back(extras.real_mask->default_color);
+            push_rectangle(*extras.real_mask);
+        }
+        block.insert(block.end(), extras.mask_parameters.begin(), extras.mask_parameters.end());
+        while (block.size() < 20U || block.size() % 4U != 0U) {
+            block.push_back(0U);
+        }
+    }
+    push_u32(out, static_cast<std::uint32_t>(block.size()));
+    out->insert(out->end(), block.begin(), block.end());
+}
+
 /**
  * @brief One layer record header. `section_type` 0 means an ordinary pixel layer.
  *
@@ -511,13 +603,16 @@ void push_layer_record(
     std::uint16_t channel_count,
     std::uint32_t channel_data_length,
     std::uint32_t section_type,
-    bool hidden) {
+    bool hidden,
+    const SynthExtras& extras) {
     push_i32(out, top);
     push_i32(out, left);
     push_i32(out, bottom);
     push_i32(out, right);
 
-    push_u16(out, channel_count);
+    push_u16(out, static_cast<std::uint16_t>(
+        channel_count + (extras.mask.has_value() ? 1U : 0U) +
+        (extras.real_mask.has_value() ? 1U : 0U)));
     // Ids are red 0, green 1, blue 2 and alpha -1 -- the four the assembler maps,
     // and the four the checked-in fixture uses. Q0's header clause caught a
     // three-channel writer whose LAYER REPORT was already identical.
@@ -525,6 +620,14 @@ void push_layer_record(
     for (std::uint16_t index = 0; index < channel_count; ++index) {
         push_u16(out, static_cast<std::uint16_t>(kChannelIds[index]));
         push_u32(out, channel_data_length);
+    }
+    if (extras.mask.has_value()) {
+        push_u16(out, 0xFFFEU);  // -2
+        push_u32(out, static_cast<std::uint32_t>(extras.mask->channel.size()));
+    }
+    if (extras.real_mask.has_value()) {
+        push_u16(out, 0xFFFDU);  // -3
+        push_u32(out, static_cast<std::uint32_t>(extras.real_mask->channel.size()));
     }
 
     push_signature(out, "8BIM");
@@ -535,7 +638,7 @@ void push_layer_record(
     out->push_back(0U);    // filler
 
     std::vector<std::uint8_t> extra;
-    push_u32(&extra, 0U);  // layer mask data length
+    push_mask_block(&extra, extras);
     push_u32(&extra, 0U);  // blending ranges length
     push_pascal_string(&extra, name);
     if (section_type != 0U) {
@@ -544,6 +647,7 @@ void push_layer_record(
         push_u32(&extra, 4U);
         push_u32(&extra, section_type);
     }
+    extra.insert(extra.end(), extras.info.begin(), extras.info.end());
     push_u32(out, static_cast<std::uint32_t>(extra.size()));
     out->insert(out->end(), extra.begin(), extra.end());
 }
@@ -557,7 +661,7 @@ void push_layer_record(
  * importer refuses.
  *
  * `hidden_groups` names the groups whose own eye is off. The layers below them keep
- * theirs, as in a real file.
+ * theirs, as in a real file. `group_extras` goes by the name of the group too.
  */
 bool write_synthetic_psd(
     const std::filesystem::path& path,
@@ -565,14 +669,28 @@ bool write_synthetic_psd(
     int canvas_height,
     const std::vector<SynthLayer>& layers,
     bool inverse_group_order = false,
-    const std::set<std::string>& hidden_groups = {}) {
+    const std::set<std::string>& hidden_groups = {},
+    const std::map<std::string, SynthExtras>& group_extras = {}) {
     // Both lists start with the top of the Layers panel and are written from their end.
     std::vector<std::vector<std::uint8_t>> records;
     std::vector<std::vector<std::uint8_t>> pixels;
 
+    const auto push_mask_channels = [&](const SynthExtras& extras) {
+        for (const auto* mask : {&extras.mask, &extras.real_mask}) {
+            if (mask->has_value()) {
+                const std::vector<std::uint8_t>& channel = (*mask)->channel;
+                pixels.back().insert(pixels.back().end(), channel.begin(), channel.end());
+            }
+        }
+    };
     const auto emit_marker = [&](const std::string& name, std::uint32_t section_type) {
+        const auto found = group_extras.find(name);
+        const SynthExtras extras =
+            section_type == 1U && found != group_extras.end() ? found->second : SynthExtras{};
         push_layer_record(&records.emplace_back(), name, 0, 0, 0, 0, 0U, 0U, section_type,
-                          section_type == 1U && hidden_groups.count(name) != 0U);
+                          section_type == 1U && hidden_groups.count(name) != 0U, extras);
+        pixels.emplace_back();
+        push_mask_channels(extras);
     };
 
     std::vector<std::string> open_groups;
@@ -610,14 +728,20 @@ bool write_synthetic_psd(
             static_cast<std::uint32_t>(2U + pixel_count);
         push_layer_record(&records.emplace_back(), layer.name, layer.left, layer.top,
                           layer.left + layer.width, layer.top + layer.height, 4U,
-                          channel_data_length, 0U, layer.hidden);
+                          channel_data_length, 0U, layer.hidden, layer.extras);
 
         std::vector<std::uint8_t>& layer_pixels = pixels.emplace_back();
-        const std::uint8_t components[4] = {layer.red, layer.green, layer.blue, 255U};
-        for (const std::uint8_t component : components) {
+        for (const std::uint8_t component : {layer.red, layer.green, layer.blue}) {
             push_u16(&layer_pixels, 0U);  // raw
             layer_pixels.insert(layer_pixels.end(), pixel_count, component);
         }
+        push_u16(&layer_pixels, 0U);  // raw
+        if (layer.alpha.empty()) {
+            layer_pixels.insert(layer_pixels.end(), pixel_count, 255U);
+        } else {
+            layer_pixels.insert(layer_pixels.end(), layer.alpha.begin(), layer.alpha.end());
+        }
+        push_mask_channels(layer.extras);
     }
     while (!open_groups.empty()) {
         if (inverse_group_order) {
@@ -668,6 +792,20 @@ bool write_synthetic_psd(
     stream.write(reinterpret_cast<const char*>(bytes.data()),
                  static_cast<std::streamsize>(bytes.size()));
     return stream.good();
+}
+
+/** @brief A mask with raw data: one value for each pixel, row by row. */
+SynthMask raw_mask(
+    int left,
+    int top,
+    int width,
+    int height,
+    std::uint8_t default_color,
+    std::uint8_t flags,
+    const std::vector<std::uint8_t>& values) {
+    SynthMask mask{left, top, width, height, default_color, flags, {0U, 0U}};
+    mask.channel.insert(mask.channel.end(), values.begin(), values.end());
+    return mask;
 }
 
 /** @brief The tree of `psd_import_sample.psd`, which Q0 reproduces. */
@@ -1276,6 +1414,32 @@ bool validate_mar188_reimport_planning(const std::filesystem::path& scratch) {
                           << "', expected body/body/torso/body.png).\n";
                 return false;
             }
+        }
+    }
+
+    // -- A mask changes pixels only: each layer is Updated, as without one. A mask that
+    //    hides all of a layer makes it Missing, like a layer that was deleted. ----------
+    {
+        std::vector<mar188::SynthLayer> candidate = mar188::fixture_tree();
+        candidate[2].extras.mask =
+            mar188::raw_mask(16, 12, 10, 24, 0U, 0U, std::vector<std::uint8_t>(240U, 255U));
+        marrow::editor::PsdReimportPlan plan;
+        if (!plan_for(candidate, "mask_part", &plan)) {
+            return false;
+        }
+        if (!mar188::expect_rows("Masks (part of a layer)", mar188::plan_rows(plan),
+                                 {"shadow -> Updated", "torso|arm_l -> Updated",
+                                  "torso|body -> Updated"})) {
+            return false;
+        }
+        candidate[2].extras.mask = mar188::raw_mask(0, 0, 0, 0, 0U, 0U, {});
+        if (!plan_for(candidate, "mask_all", &plan)) {
+            return false;
+        }
+        if (!mar188::expect_rows("Masks (all of a layer)", mar188::plan_rows(plan),
+                                 {"shadow -> Updated", "torso|arm_l -> Updated",
+                                  "torso|body -> Missing"})) {
+            return false;
         }
     }
 
@@ -6391,6 +6555,467 @@ bool validate_hidden_groups(const std::filesystem::path& scratch) {
         });
 }
 
+/**
+ * @brief The masks of layers and groups cut the alpha of the imported layers as Photoshop
+ * shows it, or the file is refused by name. Runs every case and reports each that fails.
+ *
+ * The layer `a` of most cases has 4 x 4 pixels at (4, 4) of a 16 x 16 canvas. A second layer,
+ * `other`, keeps a file importable when nothing is left of `a`.
+ */
+bool validate_layer_masks(const std::filesystem::path& scratch) {
+    using mar188::raw_mask;
+    using mar188::SynthExtras;
+    using mar188::SynthLayer;
+    using mar188::SynthMask;
+    using marrow::editor::PsdImportResult;
+    using Values = std::vector<std::uint8_t>;
+    std::error_code directory_error;
+    std::filesystem::remove_all(scratch, directory_error);
+    std::filesystem::create_directories(scratch, directory_error);
+
+    bool passed = true;
+    const auto fail = [&passed](const std::string& label, const std::string& what) {
+        std::cerr << "Masks (" << label << "): " << what << '\n';
+        passed = false;
+    };
+    const auto contents = [](const std::filesystem::path& path) {
+        std::ifstream stream(path, std::ios::binary);
+        return std::string(
+            (std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    };
+
+    const auto layer_a = [](SynthExtras extras, Values alpha = {}) {
+        return SynthLayer{{},   "a", 4,   4,     4, 4, 200U, 10U,
+                          20U, false, std::move(alpha), std::move(extras)};
+    };
+    const SynthLayer other{{}, "other", 12, 12, 2, 2, 1U, 2U, 3U};
+    const auto masked = [](SynthMask mask, Values parameters = {}) {
+        SynthExtras extras;
+        extras.mask = std::move(mask);
+        extras.mask_parameters = std::move(parameters);
+        return extras;
+    };
+    const auto masked_twice = [](SynthMask mask, SynthMask real, Values parameters = {}) {
+        SynthExtras extras;
+        extras.mask = std::move(mask);
+        extras.real_mask = std::move(real);
+        extras.mask_parameters = std::move(parameters);
+        return extras;
+    };
+    const auto with_info = [](SynthExtras extras, const Values& info) {
+        extras.info.insert(extras.info.end(), info.begin(), info.end());
+        return extras;
+    };
+    // Four rows of these four values.
+    const auto rows = [](std::uint8_t first, std::uint8_t second, std::uint8_t third,
+                         std::uint8_t fourth) {
+        Values values;
+        for (int row = 0; row < 4; ++row) {
+            values.insert(values.end(), {first, second, third, fourth});
+        }
+        return values;
+    };
+
+    std::size_t case_index = 0;
+    // Writes `layers` on a 16 x 16 canvas, changes the file with `edit` and imports it.
+    const auto import_case = [&](const std::vector<SynthLayer>& layers,
+                                 const std::map<std::string, SynthExtras>& groups = {},
+                                 const std::function<void(std::string*)>& edit = {}) {
+        const std::filesystem::path root = scratch / ("case_" + std::to_string(case_index++));
+        marrow::editor::PsdImportOptions options;
+        options.psd_path = root / "in.psd";
+        options.skeleton_output_path = root / "out.mskl";
+        options.atlas_output_path = root / "out.matl";
+        options.extracted_layers_directory = root / "out_layers";
+        if (!mar188::write_synthetic_psd(options.psd_path, 16, 16, layers, false, {}, groups)) {
+            fail(options.psd_path.string(), "the synthesiser could not write the file.");
+        }
+        if (edit) {
+            std::string bytes = contents(options.psd_path);
+            edit(&bytes);
+            std::ofstream(options.psd_path, std::ios::binary | std::ios::trunc) << bytes;
+        }
+        return marrow::editor::import_psd_to_runtime_bundle(options);
+    };
+    const auto find_layer = [](const PsdImportResult& imported, const std::string& name) {
+        return std::find_if(
+            imported.layers.begin(), imported.layers.end(),
+            [&name](const marrow::editor::PsdImportedLayer& one) { return one.name == name; });
+    };
+
+    // The image of `name` has 4 x 4 pixels of the colour (200, 10, 20) with these alphas.
+    const auto expect_alpha = [&](const std::string& label, const PsdImportResult& imported,
+                                  const std::string& name, const Values& alpha) {
+        if (!imported) {
+            fail(label, "refused: " + imported.error->message);
+            return;
+        }
+        const auto layer = find_layer(imported, name);
+        if (layer == imported.layers.end()) {
+            fail(label, "layer '" + name + "' was not imported.");
+            return;
+        }
+        Values pixels;
+        for (const std::uint8_t value : alpha) {
+            pixels.insert(pixels.end(), {200U, 10U, 20U, value});
+        }
+        const std::filesystem::path expected = scratch / "expected.png";
+        if (const auto error = marrow::editor::detail::write_rgba_png(expected, 4, 4, pixels)) {
+            fail(label, *error);
+            return;
+        }
+        if (contents(layer->extracted_image_path) != contents(expected)) {
+            fail(label, "layer '" + name + "' does not have the expected alpha.");
+        }
+    };
+    const auto shows = [&](const std::string& label, const SynthLayer& layer,
+                           const Values& alpha) {
+        expect_alpha(label, import_case({layer, other}), "a", alpha);
+    };
+    const auto leaves_nothing = [&](const std::string& label, const SynthLayer& layer) {
+        const PsdImportResult imported = import_case({layer, other});
+        if (!imported) {
+            fail(label, "refused: " + imported.error->message);
+        } else if (imported.layers.size() != 1U || imported.layers[0].name != "other") {
+            fail(label, "a layer of which nothing is left must not be imported.");
+        }
+    };
+    const auto expect_refusal = [&](const std::string& label, const PsdImportResult& imported,
+                                    const std::string& expected) {
+        const std::string message = imported ? "(imported)" : imported.error->message;
+        if (message != expected) {
+            fail(label, "expected the refusal\n  " + expected + "\ngot\n  " + message);
+        }
+    };
+    const auto refuses = [&](const std::string& label, const SynthLayer& layer,
+                             const std::string& expected) {
+        expect_refusal(label, import_case({layer, other}), expected);
+    };
+
+    const Values opaque(16U, 255U);
+    const Values nothing(16U, 0U);
+    // A shape with a soft edge, as a vector mask cuts it.
+    const Values shape = rows(0U, 100U, 255U, 255U);
+
+    // -- One mask. -----------------------------------------------------------
+    shows("inside the layer",
+          layer_a(masked(raw_mask(5, 5, 2, 2, 0U, 0U, {255U, 128U, 64U, 0U}))),
+          {0U, 0U, 0U, 0U, 0U, 255U, 128U, 0U, 0U, 64U, 0U, 0U, 0U, 0U, 0U, 0U});
+    shows("partly outside the layer and the canvas",
+          layer_a(masked(raw_mask(-3, -3, 9, 9, 255U, 0U, Values(81U, 0U)))),
+          {0U, 0U, 255U, 255U, 0U, 0U, 255U, 255U, 255U, 255U, 255U, 255U, 255U, 255U, 255U, 255U});
+    shows("wholly outside the layer",
+          layer_a(masked(raw_mask(9, 9, 2, 2, 255U, 0U, Values(4U, 0U)))), opaque);
+    shows("empty and white", layer_a(masked(raw_mask(0, 0, 0, 0, 255U, 0U, {}))), opaque);
+    leaves_nothing("empty and black", layer_a(masked(raw_mask(0, 0, 0, 0, 0U, 0U, {}))));
+    shows("switched off", layer_a(masked(raw_mask(4, 4, 4, 4, 0U, 0x02U, nothing))), opaque);
+    // The rectangle of a mask is in canvas coordinates whether or not it is linked.
+    for (const std::uint8_t flags : {std::uint8_t{0x00U}, std::uint8_t{0x01U}}) {
+        shows(flags == 0U ? "linked" : "not linked",
+              layer_a(masked(raw_mask(5, 5, 2, 2, 255U, flags, Values(4U, 0U)))),
+              {255U, 255U, 255U, 255U, 255U, 0U, 0U, 255U, 255U, 0U, 0U, 255U, 255U, 255U, 255U,
+               255U});
+    }
+    shows("the alpha of the layer counts too",
+          layer_a(masked(raw_mask(4, 4, 4, 4, 0U, 0U, shape)), rows(255U, 130U, 0U, 255U)),
+          rows(0U, 51U, 0U, 255U));
+    // PackBits at its shortest: two bytes for the length of a row, two for 128 values.
+    shows("packed",
+          layer_a(masked(SynthMask{0, 4, 256, 2, 255U, 0U,
+                                   {0U, 1U, 0U, 4U, 0U, 4U, 0x81U, 0U, 0x81U, 0U, 0x81U, 0U,
+                                    0x81U, 0U}})),
+          {0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 255U, 255U, 255U, 255U, 255U, 255U, 255U, 255U});
+
+    // Photopea pads a packed channel to an even length.
+    {
+        SynthLayer above = layer_a({}, shape);
+        above.name = "above";
+        const PsdImportResult imported = import_case(
+            {above, layer_a(masked(SynthMask{4, 4, 2, 1, 255U, 0U,
+                                             {0U, 1U, 0U, 3U, 1U, 0U, 128U, 0U}}))});
+        expect_alpha("packed and padded", imported, "a",
+                     {0U, 128U, 255U, 255U, 255U, 255U, 255U, 255U, 255U, 255U, 255U, 255U, 255U,
+                      255U, 255U, 255U});
+        expect_alpha("behind a padded channel", imported, "above", shape);
+    }
+
+    // -- A density lifts a mask towards white. -------------------------------
+    const Values user_density_128{0x01U, 128U};
+    const Values vector_density_64{0x04U, 64U};
+    const SynthMask with_parameters = raw_mask(4, 4, 4, 4, 0U, 0x10U, shape);
+    const SynthMask vector_with_parameters = raw_mask(4, 4, 4, 4, 0U, 0x18U, shape);
+    shows("user density", layer_a(masked(with_parameters, user_density_128)),
+          rows(127U, 177U, 255U, 255U));
+    shows("vector density", layer_a(masked(vector_with_parameters, vector_density_64)),
+          rows(191U, 216U, 255U, 255U));
+    // With all four parameters, the block is as long as one that holds a second mask.
+    shows("every parameter",
+          layer_a(masked(with_parameters, {0x0FU, 128U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
+                                           255U,  0U,   0U, 0U, 0U, 0U, 0U, 0U, 0U})),
+          rows(127U, 177U, 255U, 255U));
+    shows("padding that looks like a density",
+          layer_a(masked(raw_mask(4, 4, 4, 4, 0U, 0U, shape), user_density_128)), shape);
+
+    // -- Vector masks: `shape` is one, `user` a user mask, `both` their product. --------
+    const Values user = rows(255U, 255U, 255U, 50U);
+    const Values both = rows(0U, 100U, 255U, 50U);
+    const SynthMask vector_mask = raw_mask(4, 4, 4, 4, 0U, 0x08U, shape);
+    const SynthMask both_masks = raw_mask(4, 4, 4, 4, 0U, 0x08U, both);
+    const SynthMask user_mask = raw_mask(4, 4, 4, 4, 0U, 0U, user);
+    const Values path = mar188::vector_mask_block(0U, false, true);
+    shows("pixels with a vector mask", layer_a(with_info(masked(vector_mask), path)), shape);
+    shows("pixels with both", layer_a(masked_twice(both_masks, user_mask)), both);
+    shows("pixels with both, and a flag for parameters that do not follow",
+          layer_a(masked_twice(raw_mask(4, 4, 4, 4, 0U, 0x18U, both), user_mask)), both);
+    // Channel -2 is enough here.
+    shows("pixels with both, and a user mask that is damaged",
+          layer_a(masked_twice(both_masks, raw_mask(4, 4, 5, 5, 0U, 0U, user))), both);
+    // Photoshop cuts the pixels of a fill layer by its vector mask; ImageReady did not.
+    for (const char* key : {"SoCo", "GdFl", "PtFl", "vscg"}) {
+        const Values fill = mar188::info_block(key);
+        shows(std::string(key) + ", cut by its vector mask",
+              layer_a(with_info(masked(vector_mask), fill), shape), shape);
+        shows(std::string(key) + ", not cut by its vector mask",
+              layer_a(with_info(masked(vector_mask), fill)), shape);
+    }
+    const Values fill = mar188::info_block("SoCo");
+    shows("fill layer with both, cut by its vector mask",
+          layer_a(with_info(masked_twice(both_masks, user_mask), fill), shape), both);
+    shows("fill layer with both, not cut by its vector mask",
+          layer_a(with_info(masked_twice(both_masks, user_mask), fill)), both);
+    shows("fill layer with a user mask that is switched off",
+          layer_a(with_info(masked_twice(vector_mask, raw_mask(4, 4, 4, 4, 0U, 0x02U, nothing)),
+                            fill),
+                  shape),
+          shape);
+    shows("fill layer that shows a trace outside its vector mask",
+          layer_a(with_info(masked(vector_mask), fill), rows(5U, 100U, 255U, 255U)),
+          rows(5U, 100U, 255U, 255U));
+    // Where the user mask is 0, channel -2 is 0 whatever the vector mask is.
+    shows("fill layer that its user mask hides in part",
+          layer_a(with_info(masked_twice(raw_mask(4, 4, 4, 4, 0U, 0x08U, rows(0U, 100U, 255U, 0U)),
+                                         raw_mask(4, 4, 4, 4, 0U, 0U,
+                                                  rows(255U, 255U, 255U, 0U))),
+                            fill),
+                  shape),
+          rows(0U, 100U, 255U, 0U));
+    // Where the user mask is nearly 0, the product rounds to 0 beside a vector mask that is not.
+    shows("fill layer with a user mask that is nearly black in part",
+          layer_a(with_info(masked_twice(raw_mask(4, 4, 4, 4, 0U, 0x08U, rows(0U, 0U, 100U, 255U)),
+                                         raw_mask(4, 4, 4, 4, 0U, 0U, rows(255U, 1U, 255U, 255U))),
+                            fill),
+                  rows(0U, 100U, 100U, 255U)),
+          rows(0U, 0U, 100U, 255U));
+    shows("fill layer with a nearly black user mask, not cut by its vector mask",
+          layer_a(with_info(masked_twice(raw_mask(4, 4, 4, 4, 0U, 0x08U, rows(0U, 1U, 3U, 3U)),
+                                         raw_mask(4, 4, 4, 4, 0U, 0U, rows(3U, 3U, 3U, 3U))),
+                            fill)),
+          rows(0U, 1U, 3U, 3U));
+    // A vector mask that is only there as a path.
+    shows("fill layer with a path", layer_a(with_info({}, mar188::info_block("SoCo")), shape),
+          shape);
+    shows("fill layer with a path and a vector mask in its pixels",
+          layer_a(with_info(with_info({}, fill), path), shape), shape);
+    shows("path that is switched off",
+          layer_a(with_info({}, mar188::vector_mask_block(4U, false, true))), opaque);
+    shows("path that hides nothing",
+          layer_a(with_info({}, mar188::vector_mask_block(0U, true, false))), opaque);
+    shows("inverted path that hides nothing",
+          layer_a(with_info({}, mar188::vector_mask_block(1U, false, false))), opaque);
+
+    // -- Groups: `g` halves what lies left of x = 8, and `h` in it shows only what lies above
+    //    y = 8. A layer of which nothing is left does not place its groups. ----------------
+    {
+        const std::map<std::string, SynthExtras> groups{
+            {"g", masked(raw_mask(0, 0, 8, 16, 255U, 0U, Values(128U, 128U)))},
+            {"h", masked(raw_mask(0, 0, 16, 8, 0U, 0U, Values(128U, 255U)))},
+        };
+        const PsdImportResult imported = import_case(
+            {
+                {{}, "free", 4, 4, 4, 4, 200U, 10U, 20U},
+                {{"g"}, "in_g", 6, 6, 4, 4, 200U, 10U, 20U},
+                {{"g", "h"}, "in_h", 6, 6, 4, 4, 200U, 10U, 20U},
+                {{"g", "h"}, "cut", 0, 12, 4, 4, 200U, 10U, 20U},
+                {{"g"}, "in_g_again", 6, 6, 4, 4, 200U, 10U, 20U},
+            },
+            groups);
+        const Values halved = rows(128U, 128U, 255U, 255U);
+        expect_alpha("layer outside the groups", imported, "free", opaque);
+        expect_alpha("group", imported, "in_g", halved);
+        expect_alpha("nested groups", imported, "in_h",
+                     {128U, 128U, 255U, 255U, 128U, 128U, 255U, 255U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
+                      0U});
+        expect_alpha("group after a nested one", imported, "in_g_again", halved);
+        if (imported &&
+            (imported.layers.size() != 4U ||
+             !mar188::expect_rows("Masks (bones)", mar188::bone_report(imported), {
+                 "bone=root parent=<none> x=0 y=0",
+                 "bone=g parent=root x=6 y=10",
+                 "bone=g/h parent=g x=0 y=0",
+             }))) {
+            fail("groups", "a layer that a group mask hides must not be imported.");
+        }
+    }
+
+    // -- Refused, by name: what the import cannot reproduce. -----------------
+    const std::string feather =
+        " has a mask with a feather, which the import does not reproduce. Set the feather to 0 "
+        "or apply the mask in Photoshop, then import again.";
+    const std::string density =
+        " has a mask with a density below 100 % that the import cannot reproduce. Set the "
+        "density to 100 % or apply the mask in Photoshop, then import again.";
+    const std::string only_path =
+        " has a vector mask that the file holds only as a path, which the import does not draw. "
+        "Save the file with \"Maximize Compatibility\" or rasterize the vector mask in "
+        "Photoshop, then import again.";
+    const Values user_feather_4{0x02U, 0x40U, 0x10U, 0U, 0U, 0U, 0U, 0U, 0U};
+    refuses("user feather", layer_a(masked(with_parameters, user_feather_4)),
+            "PSD layer 'a'" + feather);
+    refuses("feather that is not a number",
+            layer_a(masked(with_parameters, {0x02U, 0x7FU, 0xF8U, 0U, 0U, 0U, 0U, 0U, 0U})),
+            "PSD layer 'a'" + feather);
+    refuses("vector feather",
+            layer_a(masked(vector_with_parameters,
+                           {0x08U, 0x40U, 0x10U, 0U, 0U, 0U, 0U, 0U, 0U})),
+            "PSD layer 'a'" + feather);
+    for (const Values& parameters : {user_density_128, vector_density_64}) {
+        refuses(parameters == user_density_128 ? "user density on both" : "vector density on both",
+                layer_a(masked_twice(raw_mask(4, 4, 4, 4, 0U, 0x18U, both), user_mask, parameters)),
+                "PSD layer 'a'" + density);
+    }
+    refuses("vector density on a fill layer",
+            layer_a(with_info(masked(vector_with_parameters, vector_density_64), fill), shape),
+            "PSD layer 'a'" + density);
+    refuses("inverted", layer_a(masked(raw_mask(4, 4, 4, 4, 0U, 0x04U, shape))),
+            "PSD layer 'a' has a mask that is marked as inverted, an old flag that the import "
+            "does not read. Apply the mask in Photoshop, then import again.");
+    for (const char* key : {"vmsk", "vsms"}) {
+        refuses(std::string(key) + " without its mask",
+                layer_a(with_info({}, mar188::vector_mask_block(0U, false, true, key))),
+                "PSD layer 'a'" + only_path);
+    }
+    refuses("path without its mask, beside a user mask",
+            layer_a(with_info(masked(user_mask), path)), "PSD layer 'a'" + only_path);
+    refuses("path that hides everything",
+            layer_a(with_info({}, mar188::vector_mask_block(0U, false, false))),
+            "PSD layer 'a'" + only_path);
+    const SynthLayer in_group{{"g"}, "in_g", 4, 4, 4, 4, 200U, 10U, 20U};
+    expect_refusal("feather on a group",
+                   import_case({in_group}, {{"g", masked(with_parameters, user_feather_4)}}),
+                   "PSD group 'g'" + feather);
+    expect_refusal("path on a group", import_case({in_group}, {{"g", with_info({}, path)}}),
+                   "PSD group 'g'" + only_path);
+
+    // -- Not refused: the parameters of a mask that is not there, and masks of what the import
+    //    leaves out. ---------------------------------------------------------------------
+    shows("feather of 0",
+          layer_a(masked(with_parameters, {0x02U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U})), shape);
+    shows("feather of a mask that is switched off",
+          layer_a(masked(raw_mask(4, 4, 4, 4, 0U, 0x12U, nothing), user_feather_4)), opaque);
+    // As Photoshop writes a lone vector mask: the user mask is empty and white.
+    shows("feather of an empty user mask",
+          layer_a(masked_twice(vector_with_parameters, raw_mask(0, 0, 0, 0, 255U, 0U, {}),
+                               user_feather_4)),
+          shape);
+    shows("vector density without a vector mask",
+          layer_a(masked(with_parameters, vector_density_64)), shape);
+    leaves_nothing("feather on a layer without a visible pixel",
+                   layer_a(masked(with_parameters, user_feather_4), nothing));
+    SynthLayer hidden = layer_a(masked(with_parameters, user_feather_4));
+    hidden.hidden = true;
+    leaves_nothing("feather on a hidden layer", hidden);
+    hidden.group_path = {"g"};
+    if (!import_case({hidden, other}, {{"g", masked(with_parameters, user_feather_4)}})) {
+        fail("feather on a group without a shown layer", "must not matter.");
+    }
+
+    // -- Damaged: refused by name, and nothing is reserved for a size that the data cannot
+    //    hold. ----------------------------------------------------------------------------
+    const auto big_endian = [](std::initializer_list<int> values) {
+        Values bytes;
+        for (const int value : values) {
+            mar188::push_i32(&bytes, value);
+        }
+        return std::string(bytes.begin(), bytes.end());
+    };
+    const auto refuses_edited = [&](const std::string& label, const SynthLayer& layer,
+                                    const std::function<void(std::string*)>& edit,
+                                    const std::string& expected) {
+        expect_refusal(label, import_case({layer}, {}, edit), expected);
+    };
+    // The rectangle of `a` is the first of its kind in the file. Its channels follow: a count,
+    // then an id and a length for each.
+    const std::string rectangle = big_endian({4, 4, 8, 8});
+    const auto move_layer = [&](std::initializer_list<int> to, bool claim_4_gb = false) {
+        return [&rectangle, claim_4_gb, moved = big_endian(to)](std::string* bytes) {
+            const std::size_t at = bytes->find(rectangle);
+            bytes->replace(at, moved.size(), moved);
+            for (std::size_t index = 0; claim_4_gb && index < 4U; ++index) {
+                bytes->replace(at + 18U + (index * 6U) + 2U, 4U, "\xff\xff\xff\xff");
+            }
+        };
+    };
+    // ibisPaint declares no bytes at all for the channels of a record without pixels, not even
+    // the compression word.
+    expect_alpha("channels without bytes",
+                 import_case({{{}, "empty", 0, 0, 0, 0}, layer_a({}), other}, {},
+                             [&](std::string* bytes) {
+                                 const std::size_t at = bytes->find(
+                                     big_endian({0, 0, 0, 0}) + std::string("\0\4", 2U));
+                                 for (std::size_t index = 0; index < 4U; ++index) {
+                                     bytes->replace(at + 18U + (index * 6U) + 2U, 4U, 4U, '\0');
+                                 }
+                             }),
+                 "a", opaque);
+    const std::string too_short = "the channel data is too short for its 30000 x 30000 pixels.";
+    refuses("mask larger than its data",
+            layer_a(masked(raw_mask(0, 0, 30000, 30000, 0U, 0U, {1U, 2U, 3U, 4U}))),
+            "PSD layer 'a', mask: " + too_short);
+    // The file goes on behind this mask with the channels of `other`.
+    expect_refusal("mask larger than its data, smaller than the file",
+                   import_case({other, layer_a(masked(raw_mask(4, 4, 8, 4, 0U, 0U, nothing)))}),
+                   "PSD layer 'a', mask: the channel data is too short for its 8 x 4 pixels.");
+    refuses("packed mask larger than its data",
+            layer_a(masked(SynthMask{0, 4, 256, 2, 255U, 0U,
+                                     {0U, 1U, 0U, 4U, 0U, 2U, 0x81U, 0U, 0x81U, 0U, 0x81U, 0U}})),
+            "PSD layer 'a', mask: the channel data is too short for its 256 x 2 pixels.");
+    refuses("mask smaller than its data",
+            layer_a(masked(raw_mask(4, 4, 2, 2, 0U, 0U, Values(5U, 0U)))),
+            "PSD layer 'a', mask: the channel length did not match its declared size.");
+    refuses("mask with data that ends before it begins",
+            layer_a(masked(raw_mask(4, 8, 4, -4, 0U, 0U, nothing))),
+            "PSD layer 'a', mask: the channel length did not match its declared size.");
+    refuses("mask far outside",
+            layer_a(masked(raw_mask(1 << 30, 0, 2, 2, 0U, 0U, Values(4U, 0U)))),
+            "PSD layer 'a' has a mask outside the supported coordinates.");
+    refuses("mask block too short for its parameters",
+            layer_a(masked(with_parameters, {0x0FU})), "PSD layer mask data overran its block.");
+    // The alpha channel of `a` turned into a channel -3, which the short block does not place.
+    expect_alpha("user mask that the block does not place",
+                 import_case({layer_a(masked(raw_mask(4, 4, 4, 4, 0U, 0U, shape)))}, {},
+                             [](std::string* bytes) {
+                                 const std::string listed("\xff\xff\x00\x00\x00\x12", 6U);
+                                 bytes->replace(bytes->find(listed), 2U, "\xff\xfd");
+                             }),
+                 "a", shape);
+    refuses_edited("mask without its channel", layer_a(masked(user_mask)),
+                   [](std::string* bytes) {
+                       const std::string listed("\xff\xfe\x00\x00\x00\x12", 6U);
+                       bytes->replace(bytes->find(listed), 2U, std::string("\x00\x07", 2U));
+                   },
+                   "PSD layer 'a' has a mask but not the channel that holds it.");
+    refuses_edited("layer larger than its data", layer_a({}), move_layer({0, 0, 30000, 30000}),
+                   "PSD layer 'a': " + too_short);
+    refuses_edited("layer larger than the file", layer_a({}),
+                   move_layer({0, 0, 30000, 30000}, true), "PSD layer 'a': " + too_short);
+    refuses_edited("layer with data that ends before it begins", layer_a({}),
+                   move_layer({8, 4, 4, 8}),
+                   "PSD layer 'a': the channel length did not match its declared size.");
+    refuses_edited("layer far outside", layer_a({}), move_layer({4, 4, 8, 1 << 30}),
+                   "PSD layer 'a' lies outside the supported coordinates.");
+    return passed;
+}
+
 int main(int argc, char** argv) {
     Options options;
     if (argc == 3) {
@@ -6457,6 +7082,13 @@ int main(int argc, char** argv) {
     {
         ScratchRoot root(scratch_root("psd_hidden_groups"));
         if (!validate_hidden_groups(root.path())) {
+            root.keep();
+            return 1;
+        }
+    }
+    {
+        ScratchRoot root(scratch_root("psd_layer_masks"));
+        if (!validate_layer_masks(root.path())) {
             root.keep();
             return 1;
         }

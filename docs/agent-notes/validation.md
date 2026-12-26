@@ -246,6 +246,12 @@ editor settings.
   the upper one is drawn last, that a hidden group makes no slot and no bone, and that
   an import and a plan accept relative output paths:
   `./build/marrow_psd_import_smoke assets/fixtures/psd_import_sample.psd assets/fixtures/psd_import_sample_reimport.psd`
+- The masks of PSD layers and groups ([what files hold and how to check against real
+  ones](psd-layer-masks.md)): user and vector masks, both together, densities, fill layers
+  with and without their shape in the pixels and nested group masks, each against the exact
+  image of the layer; every refusal by its whole message; damaged sizes, which must reserve
+  nothing (the run stays below 10 MB); and two reimport plans with a changed mask:
+  `./build/marrow_psd_import_smoke assets/fixtures/psd_import_sample.psd assets/fixtures/psd_import_sample_reimport.psd`
 
 ## Agent and MCP
 
