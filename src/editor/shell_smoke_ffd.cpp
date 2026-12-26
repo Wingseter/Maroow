@@ -359,7 +359,7 @@ bool validate_cross_slot_snap_candidates(
         "region": "body",
         "vertices": [-40, -10, -20, -10, -20, 10, -40, 10],
         "triangles": [0, 1, 2, 2, 3, 0],
-        "uvs": [0, 0, 1, 0, 1, 1, 0, 1],
+        "uvs": [0, 1, 1, 1, 1, 0, 0, 0],
         "weights": [
           [{"bone": "root", "x": -40, "y": -10, "weight": 1}],
           [{"bone": "root", "x": -20, "y": -10, "weight": 1}],
@@ -373,7 +373,7 @@ bool validate_cross_slot_snap_candidates(
         "region": "body",
         "vertices": [20, -10, 40, -10, 40, 10, 20, 10],
         "triangles": [0, 1, 2, 2, 3, 0],
-        "uvs": [0, 0, 1, 0, 1, 1, 0, 1],
+        "uvs": [0, 1, 1, 1, 1, 0, 0, 0],
         "weights": [
           [{"bone": "root", "x": 20, "y": -10, "weight": 1}],
           [{"bone": "root", "x": 40, "y": -10, "weight": 1}],

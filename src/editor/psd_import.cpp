@@ -508,7 +508,6 @@ std::optional<std::string> parse_layer_records(
             return "PSD layer record extra data did not parse cleanly.";
         }
 
-        layer.stack_order = layer_index;
         layers.push_back(std::move(layer));
     }
 
@@ -715,6 +714,11 @@ std::optional<std::string> parse_psd_document(
     if (const auto error = parse_layer_records(&cursor, layer_info_length, &records)) {
         return error;
     }
+    // Photoshop stores the bottom layer first, and a group as divider, contents, header.
+    std::reverse(records.begin(), records.end());
+    for (std::size_t index = 0; index < records.size(); ++index) {
+        records[index].stack_order = index;
+    }
 
     if (cursor.offset < layer_and_mask_end) {
         if (const auto error = skip_bytes(&cursor, layer_and_mask_end - cursor.offset)) {
@@ -727,17 +731,27 @@ std::optional<std::string> parse_psd_document(
     parsed.height = static_cast<int>(height);
 
     std::vector<std::size_t> active_groups;
+    // Counts the open groups from the outermost hidden one on. Nothing in it is imported.
+    std::size_t hidden_group_depth = 0U;
     for (std::size_t record_index = 0; record_index < records.size(); ++record_index) {
         const LayerRecord& record = records[record_index];
         if (record.section_type == LayerSectionType::GroupEnd) {
+            if (hidden_group_depth > 0U) {
+                --hidden_group_depth;
+                continue;
+            }
             if (active_groups.empty()) {
-                return "PSD folder end marker appeared without an open folder.";
+                return "PSD group header appeared before its layers; Photoshop stores it after them.";
             }
             active_groups.pop_back();
             continue;
         }
 
         if (record.section_type == LayerSectionType::GroupStart) {
+            if (hidden_group_depth > 0U || !record.visible) {
+                ++hidden_group_depth;
+                continue;
+            }
             GroupRecord group;
             group.original_name = record.name.empty() ? fallback_name("group", record_index) : record.name;
             group.parent_group_index =
@@ -754,7 +768,8 @@ std::optional<std::string> parse_psd_document(
 
         const int layer_width = std::max(record.right - record.left, 0);
         const int layer_height = std::max(record.bottom - record.top, 0);
-        if (layer_width == 0 || layer_height == 0 || record.rgba8.empty() || !record.visible ||
+        const bool visible = record.visible && hidden_group_depth == 0U;
+        if (layer_width == 0 || layer_height == 0 || record.rgba8.empty() || !visible ||
             is_fully_transparent(record.rgba8)) {
             continue;
         }
@@ -792,7 +807,7 @@ std::optional<std::string> parse_psd_document(
         }
     }
 
-    if (!active_groups.empty()) {
+    if (!active_groups.empty() || hidden_group_depth > 0U) {
         return "PSD folder markers were unbalanced.";
     }
     if (parsed.layers.empty()) {
@@ -803,11 +818,12 @@ std::optional<std::string> parse_psd_document(
     used_bone_names.insert("root");
     for (GroupRecord& group : parsed.groups) {
         group.bone_name = make_unique_name(join_path(group.path), &used_bone_names);
+        // A group without a shown layer sits on the root bone.
         if (!group.has_bounds) {
             group.left = 0;
-            group.top = 0;
+            group.top = parsed.height;
             group.right = 0;
-            group.bottom = 0;
+            group.bottom = parsed.height;
         }
     }
 
@@ -945,6 +961,23 @@ Value::Object* ensure_root_object(Document* document) {
     return &document->root.as_object();
 }
 
+struct CanvasPoint {
+    int x{0};
+    int y{0};
+};
+
+/// Where the bone of a group sits on the canvas: at the group's top left corner. Without a
+/// group it is the root bone, at the bottom left corner of the canvas.
+CanvasPoint bone_canvas_position(
+    const ParsedPsdDocument& parsed,
+    const std::optional<std::size_t>& group_index) {
+    if (!group_index.has_value()) {
+        return {0, parsed.height};
+    }
+    const GroupRecord& group = parsed.groups[*group_index];
+    return {group.left, group.top};
+}
+
 Value build_bones_value(const ParsedPsdDocument& parsed) {
     Value::Array bones;
     bones.reserve(parsed.groups.size() + 1U);
@@ -962,14 +995,9 @@ Value build_bones_value(const ParsedPsdDocument& parsed) {
                 group.parent_group_index.has_value()
                     ? parsed.groups[*group.parent_group_index].bone_name
                     : std::string("root")));
-        const int parent_left = group.parent_group_index.has_value()
-            ? parsed.groups[*group.parent_group_index].left
-            : 0;
-        const int parent_top = group.parent_group_index.has_value()
-            ? parsed.groups[*group.parent_group_index].top
-            : 0;
-        bone.emplace("x", make_number_value(static_cast<double>(group.left - parent_left)));
-        bone.emplace("y", make_number_value(static_cast<double>(group.top - parent_top)));
+        const CanvasPoint parent = bone_canvas_position(parsed, group.parent_group_index);
+        bone.emplace("x", make_number_value(static_cast<double>(group.left - parent.x)));
+        bone.emplace("y", make_number_value(static_cast<double>(parent.y - group.top)));
         bones.push_back(make_object_value(std::move(bone)));
     }
 
@@ -1111,18 +1139,12 @@ detail::PackedAtlasArtifactResult build_imported_atlas(
     definition.bleed = 1;
 
     for (const ParsedLayer& layer : parsed.layers) {
-        const int parent_left = layer.parent_group_index.has_value()
-            ? parsed.groups[*layer.parent_group_index].left
-            : 0;
-        const int parent_top = layer.parent_group_index.has_value()
-            ? parsed.groups[*layer.parent_group_index].top
-            : 0;
-
+        const CanvasPoint bone = bone_canvas_position(parsed, layer.parent_group_index);
         AtlasPackSprite sprite;
         sprite.region_name = layer.attachment_name;
         sprite.image_path = layer.extracted_image_path;
-        sprite.origin_x = -static_cast<double>(layer.left - parent_left);
-        sprite.origin_y = -static_cast<double>(layer.top - parent_top);
+        sprite.origin_x = static_cast<double>(bone.x - layer.left);
+        sprite.origin_y = static_cast<double>(bone.y - layer.top);
         definition.sprites.push_back(std::move(sprite));
     }
 
@@ -1160,19 +1182,14 @@ void populate_result_metadata(
     result_out->bones.clear();
     result_out->bones.push_back(PsdBoneHint{"root", std::nullopt, 0.0, 0.0});
     for (const GroupRecord& group : parsed.groups) {
-        const int parent_left = group.parent_group_index.has_value()
-            ? parsed.groups[*group.parent_group_index].left
-            : 0;
-        const int parent_top = group.parent_group_index.has_value()
-            ? parsed.groups[*group.parent_group_index].top
-            : 0;
+        const CanvasPoint parent = bone_canvas_position(parsed, group.parent_group_index);
         result_out->bones.push_back(PsdBoneHint{
             group.bone_name,
             group.parent_group_index.has_value()
                 ? std::optional<std::string>(parsed.groups[*group.parent_group_index].bone_name)
                 : std::optional<std::string>(std::string("root")),
-            static_cast<double>(group.left - parent_left),
-            static_cast<double>(group.top - parent_top),
+            static_cast<double>(group.left - parent.x),
+            static_cast<double>(parent.y - group.top),
         });
     }
 }
@@ -1194,7 +1211,18 @@ std::string PsdImportError::format() const {
     return "PSD import failed for '" + path.string() + "': " + message;
 }
 
-PsdImportResult import_psd_to_runtime_bundle(const PsdImportOptions& options) {
+PsdImportResult import_psd_to_runtime_bundle(const PsdImportOptions& requested) {
+    PsdImportOptions options = requested;
+    // The atlas packer takes the paths of the layer images as relative to the atlas.
+    for (std::filesystem::path* output :
+         {&options.skeleton_output_path,
+          &options.atlas_output_path,
+          &options.extracted_layers_directory}) {
+        if (!output->empty()) {
+            *output = std::filesystem::absolute(*output);
+        }
+    }
+
     if (options.psd_path.empty()) {
         return make_error_result(options.psd_path, "input PSD path must not be empty");
     }

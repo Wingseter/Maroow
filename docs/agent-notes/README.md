@@ -11,6 +11,7 @@ change.
 | [frame-smoke.md](frame-smoke.md) | You are writing a test that renders real ImGui frames with a synthesized mouse or keyboard |
 | [verification-lessons.md](verification-lessons.md) | You are writing tests or mutation checks and want to know how a passing one can still prove nothing |
 | [git-and-worktrees.md](git-and-worktrees.md) | Several agents share this worktree, or you are staging part of a file |
+| [psd-record-order.md](psd-record-order.md) | You are changing the PSD importer or its fixtures and need the order in which Photoshop stores layers and groups |
 | [known-limitations.md](known-limitations.md) | You are looking for known defects, coverage gaps, or behaviour that is deliberate |
 | [history/](history/) | You want what a specific milestone measured, one file per `MAR-NNN` |
 

@@ -3599,45 +3599,25 @@ std::optional<LoadError> parse_transform_constraint_edits(
                 document, constraint_value, "rotateMix", json_path, &edit.rotate_mix)) {
             return error;
         }
-        if (edit.rotate_mix < 0.0 || edit.rotate_mix > 1.0) {
-            return validation_error(
-                document,
-                constraint_value.location(),
-                json_path + ".rotateMix",
-                "transform constraint edit rotateMix must stay within [0, 1]");
-        }
         if (const auto error = read_optional_number(
                 document, constraint_value, "translateMix", json_path, &edit.translate_mix)) {
             return error;
-        }
-        if (edit.translate_mix < 0.0 || edit.translate_mix > 1.0) {
-            return validation_error(
-                document,
-                constraint_value.location(),
-                json_path + ".translateMix",
-                "transform constraint edit translateMix must stay within [0, 1]");
         }
         if (const auto error = read_optional_number(
                 document, constraint_value, "scaleMix", json_path, &edit.scale_mix)) {
             return error;
         }
-        if (edit.scale_mix < 0.0 || edit.scale_mix > 1.0) {
-            return validation_error(
-                document,
-                constraint_value.location(),
-                json_path + ".scaleMix",
-                "transform constraint edit scaleMix must stay within [0, 1]");
-        }
         if (const auto error = read_optional_number(
                 document, constraint_value, "shearMix", json_path, &edit.shear_mix)) {
             return error;
         }
-        if (edit.shear_mix < 0.0 || edit.shear_mix > 1.0) {
+        if (!std::isfinite(edit.rotate_mix) || !std::isfinite(edit.translate_mix) ||
+            !std::isfinite(edit.scale_mix) || !std::isfinite(edit.shear_mix)) {
             return validation_error(
                 document,
                 constraint_value.location(),
-                json_path + ".shearMix",
-                "transform constraint edit shearMix must stay within [0, 1]");
+                json_path,
+                "transform constraint edit mix values must be finite");
         }
 
         const Value* offset = find_optional_member(constraint_value, "offset");

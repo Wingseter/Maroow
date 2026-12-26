@@ -294,6 +294,14 @@ void Skeleton::update_world_transforms(
         &constraint_dirty_subtree_words_,
         data_->bone_subtree_word_count_,
         &constraint_allocation_count_);
+    resize_vector_without_reallocation(
+        &constraint_moved_subtree_words_,
+        data_->bone_subtree_word_count_,
+        &constraint_allocation_count_);
+    resize_vector_without_reallocation(
+        &path_constraint_output_local_poses_,
+        data_->path_constraints().size(),
+        &constraint_allocation_count_);
     resize_vector_without_reallocation(local_buffers.x, bone_count, &constraint_allocation_count_);
     resize_vector_without_reallocation(local_buffers.y, bone_count, &constraint_allocation_count_);
     resize_vector_without_reallocation(local_buffers.a, bone_count, &constraint_allocation_count_);
@@ -332,6 +340,16 @@ void Skeleton::update_world_transforms(
     };
     std::fill(constraint_dirty_bone_words_.begin(), constraint_dirty_bone_words_.end(), 0U);
     std::fill(constraint_dirty_subtree_words_.begin(), constraint_dirty_subtree_words_.end(), 0U);
+    std::fill(constraint_moved_subtree_words_.begin(), constraint_moved_subtree_words_.end(), 0U);
+    if (solved_constraint_scope_revision_ != constraint_scope_revision_) {
+        // Another skin switches constraints on or off, which the later ones may depend on.
+        for (auto* states :
+             {&transform_constraint_revision_states_, &ik_constraint_revision_states_}) {
+            for (ConstraintInputRevisionState& state : *states) {
+                state.valid = false;
+            }
+        }
+    }
     const bool refresh_all_local_transforms =
         solved_pose_size_changed || local_buffer_size_changed;
     bool raw_input_pose_changed =
@@ -411,10 +429,8 @@ void Skeleton::update_world_transforms(
                 data_->transform_constraints()[constraint_index];
             if (constraint.source_bone_index >= bone_count ||
                 !bone_is_active(constraint.source_bone_index) ||
-                (detail::clamp_mix(constraint.rotate_mix) <= 0.0 &&
-                 detail::clamp_mix(constraint.translate_mix) <= 0.0 &&
-                 detail::clamp_mix(constraint.scale_mix) <= 0.0 &&
-                 detail::clamp_mix(constraint.shear_mix) <= 0.0)) {
+                (constraint.rotate_mix == 0.0 && constraint.translate_mix == 0.0 &&
+                 constraint.scale_mix == 0.0 && constraint.shear_mix == 0.0)) {
                 continue;
             }
 
@@ -650,8 +666,9 @@ void Skeleton::update_world_transforms(
                 normalize_rotation_degreesf(target - current) *
                     std::clamp(mix, 0.0f, 1.0f);
         };
-    const auto mix_scalarf = [](float current, float target, float mix) {
-        return current + ((target - current) * std::clamp(mix, 0.0f, 1.0f));
+    // The mixes of a transform constraint are not limited to 0 to 1.
+    const auto extrapolatef = [](float current, float target, float mix) {
+        return current + (target - current) * mix;
     };
     const auto add_verticesf =
         [](const AttachmentVertex& lhs, const AttachmentVertex& rhs) {
@@ -709,6 +726,42 @@ void Skeleton::update_world_transforms(
     const auto world_axis_lengthf = [&](const BoneWorldTransform& world) {
         return detail::fast_sqrtf(world.a * world.a + world.c * world.c);
     };
+    // The input revisions describe the pose before all constraints. What an earlier constraint
+    // changes since the last solve is kept here, for the bone and everything below it.
+    const auto mark_constraint_output_moved = [&](std::size_t bone_index) {
+        const std::uint64_t* const subtree_words =
+            data_->bone_subtree_word_masks_.data() + bone_index * data_->bone_subtree_word_count_;
+        for (std::size_t word_index = 0; word_index < constraint_moved_subtree_words_.size();
+             ++word_index) {
+            constraint_moved_subtree_words_[word_index] |= subtree_words[word_index];
+        }
+    };
+    const auto moved_by_earlier_constraint = [&](std::size_t bone_index) {
+        return (constraint_moved_subtree_words_[bone_index / 64U] >> (bone_index % 64U) & 1U) != 0U;
+    };
+    const auto capture_output_local_poses =
+        [&](std::vector<BoneTransform>* outputs,
+            bool outputs_valid,
+            const std::vector<std::size_t>& bone_indices) {
+            const bool comparable = outputs_valid && outputs->size() == bone_indices.size();
+            resize_vector_without_reallocation(
+                outputs,
+                bone_indices.size(),
+                &constraint_allocation_count_);
+            for (std::size_t pose_index = 0; pose_index < bone_indices.size(); ++pose_index) {
+                const std::size_t bone_index = bone_indices[pose_index];
+                if (bone_index >= solved_poses_.size()) {
+                    return false;
+                }
+
+                const BoneTransform& output = solved_poses_[bone_index].local_pose;
+                if (!comparable || !local_pose_matches((*outputs)[pose_index], output)) {
+                    mark_constraint_output_moved(bone_index);
+                }
+                (*outputs)[pose_index] = output;
+            }
+            return true;
+        };
     const auto invalidate_constraint_state = [&](ConstraintInputRevisionState* state) {
         if (state != nullptr) {
             state->valid = false;
@@ -748,14 +801,16 @@ void Skeleton::update_world_transforms(
                 return false;
             }
 
-            if (state.input_world_revisions[0] !=
-                constraint_input_world_revisions_[driver_bone_index]) {
+            if (moved_by_earlier_constraint(driver_bone_index) ||
+                state.input_world_revisions[0] !=
+                    constraint_input_world_revisions_[driver_bone_index]) {
                 return false;
             }
 
             for (std::size_t pose_index = 0; pose_index < bone_indices.size(); ++pose_index) {
                 const std::size_t bone_index = bone_indices[pose_index];
                 if (bone_index >= constraint_input_world_revisions_.size() ||
+                    moved_by_earlier_constraint(bone_index) ||
                     state.input_world_revisions[pose_index + 1U] !=
                         constraint_input_world_revisions_[bone_index]) {
                     return false;
@@ -776,26 +831,20 @@ void Skeleton::update_world_transforms(
                 &state->input_world_revisions,
                 1U + bone_indices.size(),
                 &constraint_allocation_count_);
-            resize_vector_without_reallocation(
-                &state->output_local_poses,
-                bone_indices.size(),
-                &constraint_allocation_count_);
             state->input_world_revisions[0] =
                 constraint_input_world_revisions_[driver_bone_index];
             for (std::size_t pose_index = 0; pose_index < bone_indices.size(); ++pose_index) {
                 const std::size_t bone_index = bone_indices[pose_index];
-                if (bone_index >= constraint_input_world_revisions_.size() ||
-                    bone_index >= solved_poses_.size()) {
+                if (bone_index >= constraint_input_world_revisions_.size()) {
                     state->valid = false;
                     return;
                 }
 
                 state->input_world_revisions[pose_index + 1U] =
                     constraint_input_world_revisions_[bone_index];
-                state->output_local_poses[pose_index] =
-                    solved_poses_[bone_index].local_pose;
             }
-            state->valid = true;
+            state->valid = capture_output_local_poses(
+                &state->output_local_poses, state->valid, bone_indices);
         };
 
     measure_seconds(
@@ -945,6 +994,15 @@ void Skeleton::update_world_transforms(
     }
 
     for (std::size_t constraint_index = 0;
+         constraint_index < data_->path_constraints().size();
+         ++constraint_index) {
+        capture_output_local_poses(
+            &path_constraint_output_local_poses_[constraint_index],
+            true,
+            data_->path_constraints()[constraint_index].bone_indices);
+    }
+
+    for (std::size_t constraint_index = 0;
          constraint_index < data_->transform_constraints().size();
          ++constraint_index) {
         ConstraintInputRevisionState* const revision_state =
@@ -981,10 +1039,10 @@ void Skeleton::update_world_transforms(
             continue;
         }
 
-        const float rotate_mix = clamp_mixf(constraint.rotate_mix);
-        const float translate_mix = clamp_mixf(constraint.translate_mix);
-        const float scale_mix = clamp_mixf(constraint.scale_mix);
-        const float shear_mix = clamp_mixf(constraint.shear_mix);
+        const float rotate_mix = static_cast<float>(constraint.rotate_mix);
+        const float translate_mix = static_cast<float>(constraint.translate_mix);
+        const float scale_mix = static_cast<float>(constraint.scale_mix);
+        const float shear_mix = static_cast<float>(constraint.shear_mix);
         const float offset_rotation = constraint.offsets.rotation;
         const float offset_x = constraint.offsets.x;
         const float offset_y = constraint.offsets.y;
@@ -992,8 +1050,8 @@ void Skeleton::update_world_transforms(
         const float offset_scale_y = constraint.offsets.scale_y;
         const float offset_shear_x = constraint.offsets.shear_x;
         const float offset_shear_y = constraint.offsets.shear_y;
-        if (rotate_mix <= 0.0f && translate_mix <= 0.0f &&
-            scale_mix <= 0.0f && shear_mix <= 0.0f) {
+        if (rotate_mix == 0.0f && translate_mix == 0.0f &&
+            scale_mix == 0.0f && shear_mix == 0.0f) {
             invalidate_constraint_state(revision_state);
             continue;
         }
@@ -1050,37 +1108,35 @@ void Skeleton::update_world_transforms(
             float pose_shear_x = pose.shear_x;
             float pose_shear_y = pose.shear_y;
 
-            if (rotate_mix > 0.0f) {
+            if (rotate_mix != 0.0f) {
                 const float desired_rotation = source_rotation + offset_rotation;
-                pose_rotation = mix_rotation_degreesf(
-                    pose_rotation,
-                    desired_rotation,
-                    rotate_mix);
+                pose_rotation +=
+                    normalize_rotation_degreesf(desired_rotation - pose_rotation) * rotate_mix;
             }
-            if (translate_mix > 0.0f) {
+            if (translate_mix != 0.0f) {
                 const AttachmentVertex target_local = to_parent_localf(
                     data_->bones()[bone_index].parent_index,
                     source_world.world_x + offset_x,
                     source_world.world_y + offset_y);
-                pose_x = mix_scalarf(pose_x, target_local.x, translate_mix);
-                pose_y = mix_scalarf(pose_y, target_local.y, translate_mix);
+                pose_x = extrapolatef(pose_x, target_local.x, translate_mix);
+                pose_y = extrapolatef(pose_y, target_local.y, translate_mix);
             }
-            if (scale_mix > 0.0f) {
-                pose_scale_x = mix_scalarf(
+            if (scale_mix != 0.0f) {
+                pose_scale_x = extrapolatef(
                     pose_scale_x,
                     source_scale_x + offset_scale_x,
                     scale_mix);
-                pose_scale_y = mix_scalarf(
+                pose_scale_y = extrapolatef(
                     pose_scale_y,
                     source_scale_y + offset_scale_y,
                     scale_mix);
             }
-            if (shear_mix > 0.0f) {
-                pose_shear_x = mix_scalarf(
+            if (shear_mix != 0.0f) {
+                pose_shear_x = extrapolatef(
                     pose_shear_x,
                     source_shear_x + offset_shear_x,
                     shear_mix);
-                pose_shear_y = mix_scalarf(
+                pose_shear_y = extrapolatef(
                     pose_shear_y,
                     source_shear_y + offset_shear_y,
                     shear_mix);

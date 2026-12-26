@@ -1680,6 +1680,7 @@ void draw_constraints_window(ShellState* state) {
                     }
                 }
 
+                // Dragging runs from 0 to 1, typing takes any number: the mixes have no limits.
                 const auto update_mix = [&](const char* label,
                                             double value,
                                             auto setter,
@@ -1691,8 +1692,7 @@ void draw_constraints_window(ShellState* state) {
                         &edited_value,
                         &kZero,
                         &kOne,
-                        "%.2f",
-                        kClamp);
+                        "%.2f");
                     apply_constraint_project_drag(
                         state,
                         changed,

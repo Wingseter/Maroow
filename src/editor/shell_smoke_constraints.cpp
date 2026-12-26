@@ -839,6 +839,55 @@ bool validate_constraint_parameter_shell_smoke(
         render_frame();
     };
 
+    // Ctrl+click turns a slider into a text field. One character per frame, as a person types.
+    const auto type_into_widget = [&](const WidgetProbe& probe,
+                                      std::string_view text,
+                                      const char* case_label) -> bool {
+        // ImGui swaps Cmd and Ctrl at the EVENT layer when
+        // io.ConfigMacOSXBehaviors is set (imgui.cpp, AddKeyAnalogEvent), which
+        // is the default on Apple. A naive AddKeyEvent(ImGuiMod_Ctrl) therefore
+        // raises io.KeySuper, and AddMouseButtonEvent then converts the left
+        // press into a RIGHT click -- measured here as mdown1=1, active=0. The
+        // widget under test is the clamp, not the platform's modifier mapping,
+        // so the harness drives the platform-independent path and restores the
+        // flag.
+        const bool macos_behaviors_before = io.ConfigMacOSXBehaviors;
+        io.ConfigMacOSXBehaviors = false;
+        settle();
+        restore_scroll(probe.scroll_y);
+        io.AddMousePosEvent(probe.position.x, probe.position.y);
+        render_frame();
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        render_frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        render_frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        render_frame();
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        render_frame();
+        if (ImGui::GetCurrentContext()->TempInputId != probe.id) {
+            std::cerr << "MAR-179 shell " << case_label << ": Ctrl+click did not turn \""
+                      << probe.label
+                      << "\" into a text input, so the typed-value path was never "
+                         "exercised. TempInputId="
+                      << ImGui::GetCurrentContext()->TempInputId << " expected "
+                      << probe.id << ".\n";
+            io.ConfigMacOSXBehaviors = macos_behaviors_before;
+            return false;
+        }
+        for (const char character : text) {
+            io.AddInputCharacter(static_cast<unsigned int>(character));
+            render_frame();
+        }
+        io.AddKeyEvent(ImGuiKey_Enter, true);
+        render_frame();
+        io.AddKeyEvent(ImGuiKey_Enter, false);
+        render_frame();
+        render_frame();
+        io.ConfigMacOSXBehaviors = macos_behaviors_before;
+        return true;
+    };
+
     // --- C1 (IK half): Softness, Compress and Stretch are on the screen. ---
     state.constraints_tab = 0;
     select_constraint(
@@ -1184,45 +1233,7 @@ bool validate_constraint_parameter_shell_smoke(
         if (index == static_cast<std::size_t>(-1)) return false;
         const double inertia_before =
             state.session.project()->physics_constraint_edits[index].inertia;
-        // ImGui swaps Cmd and Ctrl at the EVENT layer when
-        // io.ConfigMacOSXBehaviors is set (imgui.cpp, AddKeyAnalogEvent), which
-        // is the default on Apple. A naive AddKeyEvent(ImGuiMod_Ctrl) therefore
-        // raises io.KeySuper, and AddMouseButtonEvent then converts the left
-        // press into a RIGHT click -- measured here as mdown1=1, active=0. The
-        // widget under test is the clamp, not the platform's modifier mapping,
-        // so the harness drives the platform-independent path and restores the
-        // flag.
-        const bool macos_behaviors_before = io.ConfigMacOSXBehaviors;
-        io.ConfigMacOSXBehaviors = false;
-        settle();
-        restore_scroll(inertia.scroll_y);
-        io.AddMousePosEvent(inertia.position.x, inertia.position.y);
-        render_frame();
-        io.AddKeyEvent(ImGuiMod_Ctrl, true);
-        render_frame();
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
-        render_frame();
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-        render_frame();
-        io.AddKeyEvent(ImGuiMod_Ctrl, false);
-        render_frame();
-        if (ImGui::GetCurrentContext()->TempInputId != inertia.id) {
-            std::cerr << "MAR-179 shell case C5: Ctrl+click did not turn Inertia into "
-                         "a text input, so the typed-value path was never exercised. "
-                         "TempInputId="
-                      << ImGui::GetCurrentContext()->TempInputId << " expected "
-                      << inertia.id << ".\n";
-            io.ConfigMacOSXBehaviors = macos_behaviors_before;
-            return false;
-        }
-        io.AddInputCharacter('5');
-        render_frame();
-        io.AddKeyEvent(ImGuiKey_Enter, true);
-        render_frame();
-        io.AddKeyEvent(ImGuiKey_Enter, false);
-        render_frame();
-        render_frame();
-        io.ConfigMacOSXBehaviors = macos_behaviors_before;
+        if (!type_into_widget(inertia, "5", "case C5")) return false;
         const std::size_t index_after = physics_edit_index();
         if (index_after == static_cast<std::size_t>(-1)) return false;
         const double inertia_after =
@@ -1235,6 +1246,62 @@ bool validate_constraint_parameter_shell_smoke(
                          "the runtime parse rejects it, and the frame rolls back to "
                          "the old value -- so this assertion fails either way.\n";
             return false;
+        }
+        while (state.session.undo_count() > 0U) {
+            if (!undo_project_change(&state)) break;
+        }
+        render_frame();
+    }
+
+    // --- C7: a transform mix takes any typed number; a drag stays in 0 to 1. ---
+    {
+        state.constraints_tab = 2;
+        select_constraint(
+            &state, ConstraintKind::Transform, "editor_transform_follow",
+            "constraint smoke", false);
+        render_frame();
+        render_frame();
+        std::vector<WidgetProbe> mix_probes{{"Rotate Mix"}, {"Translate Mix"}};
+        if (!sweep_for_widgets(mix_probes, "case C7 (transform)")) {
+            return false;
+        }
+        const WidgetProbe& rotate = mix_probes[0];
+        const WidgetProbe& translate = mix_probes[1];
+        const auto expect_mixes = [&](double rotate_mix, double translate_mix,
+                                      const char* after) {
+            const auto* project = state.session.project();
+            const auto* edit = project == nullptr
+                ? nullptr
+                : project->find_transform_constraint_edit("editor_transform_follow");
+            if (edit == nullptr || edit->rotate_mix != rotate_mix ||
+                edit->translate_mix != translate_mix) {
+                std::cerr << "Constraint shell case C7: after " << after
+                          << " the rotate and translate mix must be " << rotate_mix << " and "
+                          << translate_mix << ", got ";
+                if (edit == nullptr) {
+                    std::cerr << "no edit.\n";
+                } else {
+                    std::cerr << edit->rotate_mix << " and " << edit->translate_mix << ".\n";
+                }
+                return false;
+            }
+            return true;
+        };
+
+        if (!type_into_widget(translate, "-1", "case C7")) return false;
+        drag_widget(rotate, 200.0f, 5);
+        if (!expect_mixes(1.0, -1.0, "typing -1 and dragging the rotate mix to the end")) {
+            return false;
+        }
+        const std::size_t undo_before = state.session.undo_count();
+        for (const char* text : {"inf", "-inf", "nan"}) {
+            if (!type_into_widget(translate, text, "case C7")) return false;
+            if (!expect_mixes(1.0, -1.0, text)) return false;
+            if (state.session.undo_count() != undo_before) {
+                std::cerr << "Constraint shell case C7: the refused " << text
+                          << " must not enter the history.\n";
+                return false;
+            }
         }
         while (state.session.undo_count() > 0U) {
             if (!undo_project_change(&state)) break;

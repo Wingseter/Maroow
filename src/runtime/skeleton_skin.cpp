@@ -86,6 +86,24 @@ void Skeleton::apply_setup_attachments() {
     }
 
     apply_active_skin_attachments();
+
+    for (std::size_t index = 0; index < slot_states_.size(); ++index) {
+        SlotState& slot = slot_states_[index];
+        // A name that no skin knows stays: it is drawn as the region of that name.
+        if (!slot.attachment_skin_index.has_value()) {
+            continue;
+        }
+        if (std::none_of(
+                active_skin_indices_.begin(),
+                active_skin_indices_.end(),
+                [&](std::size_t skin_index) {
+                    return data_->find_attachment(skin_index, index, slot.attachment_name) !=
+                        nullptr;
+                })) {
+            slot.attachment_name.clear();
+            slot.attachment_skin_index.reset();
+        }
+    }
 }
 
 void Skeleton::apply_active_skin_attachments() {
@@ -96,6 +114,10 @@ void Skeleton::apply_active_skin_attachments() {
 
         const SkinData& skin = data_->skins()[skin_index];
         for (std::size_t slot_index = 0; slot_index < slot_states_.size(); ++slot_index) {
+            if (slot_states_[slot_index].attachment_name.empty()) {
+                continue;
+            }
+
             const AttachmentData* matching_attachment =
                 skin.find_attachment(slot_index, slot_states_[slot_index].attachment_name);
             if (matching_attachment != nullptr) {

@@ -41,6 +41,7 @@ editor settings.
   `./build/marrow_timeline_model_tests`
 - Timeline scalar-graph projection/geometry/view/drag-math tests: `./build/marrow_timeline_graph_model_tests`
 - Runtime math unit tests: `./build/marrow_unit_tests`
+- Skin, transform mix and bone length rules: `./build/marrow_rig_rule_tests`; also registered as CTest `marrow.rig_rules`.
 
 ## Project smoke
 
@@ -236,12 +237,14 @@ editor settings.
   confirms -- with Escape measured UNABLE to close the modal, which is the property
   the `p_open` design rests on (F1-F2):
   `./build/marrow_editor_shell_smoke --project assets/fixtures/player_idle.marrow --auto-close 5`
-- MAR-191's **O1**, the importer's group-record ORDER: a synthesised document whose
-  group is written in the inverse order (`lsct` 3 divider first, then the children,
-  then the `lsct` 1 folder record) is REFUSED by exact message, while the same three
-  layers in the accepted order still import with two grouped under `torso`. The
-  refusal is over-determined -- a second guard catches it when the first is disabled
-  -- so the clause pins the exact text rather than any-error:
+- MAR-191's **O1**, the importer's group-record ORDER: the records of the checked-in
+  sample and of a synthesised document are read without the importer and must stand in
+  Photoshop's order (`lsct` 3 divider first, then the children, then the `lsct` 1
+  folder record; [evidence](psd-record-order.md)). That document imports with two
+  layers grouped under `torso`, and one whose folder record comes before its children
+  is REFUSED by exact message. The same program checks that of two overlapping layers
+  the upper one is drawn last, that a hidden group makes no slot and no bone, and that
+  an import and a plan accept relative output paths:
   `./build/marrow_psd_import_smoke assets/fixtures/psd_import_sample.psd assets/fixtures/psd_import_sample_reimport.psd`
 
 ## Agent and MCP

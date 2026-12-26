@@ -872,6 +872,109 @@ class MarrowRenderTests(CliTestCase):
             with self.subTest(position=position):
                 self.assertNotIn(at(*position), (red, green, yellow, (0x10, 0x20, 0x30)))
 
+    def draw_with_arm(self, arm, rotate=0):
+        """Draws the setup pose; `arm(column, row)` is a pixel of the upright 64 x 96 image."""
+        turned = {  # where the turned image has a pixel of the upright one
+            0: lambda column, row: (column, row),
+            90: lambda column, row: (row, 63 - column),
+            180: lambda column, row: (63 - column, 95 - row),
+            270: lambda column, row: (95 - row, column)}[rotate]
+        page = {(128 + x, y): (*arm(column, row), 255)
+                for column in range(64) for row in range(96)
+                for x, y in [turned(column, row)]}
+        write_png(self.directory / "player_fixture.png", 256, 256,
+                  lambda x, y: page.get((x, y), (255, 255, 255, 255)))
+        path = self.directory / "player_idle.matl"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["atlas"].update(filter_min="nearest", filter_mag="nearest")
+        region, = (region for region in document["regions"] if region["name"] == "arm_l")
+        region["rotate"] = rotate
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return self.draw_known_rig("background=#102030")
+
+    def test_art_is_drawn_upright(self):
+        red, green = (255, 0, 0), (0, 200, 0)
+        at = self.draw_with_arm(lambda column, row: red if row < 48 else green)
+        self.assertEqual([at(-40, y) for y in (82, 38, 34, -10)], [red, red, green, green])
+
+    def test_a_region_stored_turned_draws_the_same_picture(self):
+        def arm(column, row):
+            return column * 4, row * 2, 128
+
+        def picture(rotate):
+            at = self.draw_with_arm(arm, rotate)
+            return [at(x, y) for y in range(-40, 140) for x in range(-90, 90)]
+
+        upright = picture(0)
+        self.assertIn(arm(63, 0), upright)
+        for rotate in (90, 180, 270):
+            with self.subTest(rotate=rotate):
+                self.assertTrue(picture(rotate) == upright, "the picture differs")
+
+    def test_a_part_that_the_rig_hides_is_not_drawn(self):
+        red = (255, 0, 0)
+        shown = self.draw_with_arm(lambda column, row: red)
+        path = self.directory / "player_idle.mskl"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        slot, = (slot for slot in document["slots"] if slot["name"] == "arm_l")
+        slot["attachment"] = ""  # the default skin still has the art
+        path.write_text(json.dumps(document), encoding="utf-8")
+        hidden = self.draw_known_rig("background=#102030")
+
+        places = [(x, y) for y in range(-40, 140) for x in range(-90, 90)]
+        arm = {place for place in places if shown(*place) == red}
+        changed = {place for place in places if hidden(*place) != shown(*place)}
+        self.assertGreater(len(arm), 4000)
+        self.assertTrue(
+            changed == arm, f"{len(changed)} pixels changed, the arm has {len(arm)}")
+
+    def test_trimming_a_packed_atlas_does_not_move_the_art(self):
+        def sprite(left, top, right, bottom):
+            return lambda x, y: (x * 5, y * 5, 200, 255) if (
+                left <= x < right and top <= y < bottom) else (0, 0, 0, 0)
+
+        write_png(self.directory / "a.png", 40, 30, sprite(6, 2, 20, 25))
+        write_png(self.directory / "b.png", 20, 50, sprite(1, 20, 18, 49))
+        names = ("a", "b")
+        (self.directory / "rig.mskl").write_text(json.dumps({
+            "marrow": "1.0", "version": 1, "skeleton": {"name": "rig", "width": 99, "height": 99},
+            "bones": [{"name": "root"}, {"name": "a", "parent": "root", "x": -20},
+                      {"name": "b", "parent": "root", "x": 30, "y": 10}],
+            "slots": [{"name": name, "bone": name, "attachment": name} for name in names],
+            "animations": {"idle": {}}}), encoding="utf-8")
+        shutil.copyfile(self.directory / "a.png", self.directory / "page.png")
+        (self.directory / "packed.matl").write_text(json.dumps({
+            "marrow": "1.0", "version": 1,
+            "atlas": {"name": "packed", "image": "page.png", "width": 40, "height": 30,
+                      "filter_min": "nearest", "filter_mag": "nearest",
+                      "wrap_x": "clamp_to_edge", "wrap_y": "clamp_to_edge"},
+            "regions": [{"name": name, "x": 0, "y": 0, "width": 9, "height": 9}
+                        for name in names]}), encoding="utf-8")
+        pictures = []
+        for trim in (False, True):
+            project = {"marrow": "1.0", "editor": {"name": "rig"},
+                       "runtime": {"skeleton": "rig.mskl", "atlases": ["packed.matl"]},
+                       "atlas_packs": [{
+                           "atlas": "packed.matl", "atlas_name": "packed", "trim": trim,
+                           "filter_min": "nearest", "filter_mag": "nearest",
+                           "sprites": [{"name": "a", "image": "a.png"},
+                                       {"name": "b", "image": "b.png",
+                                        "origin_x": 4, "origin_y": 45}]}]}
+            self.project = self.directory / f"trim_{trim}.marrow"
+            self.project.write_text(json.dumps(project), encoding="utf-8")
+            exported = self.result("export_runtime", self.project)["scene_delta"]
+            atlas, = exported["atlases"]
+            widths = [region["width"]
+                      for region in json.loads(Path(atlas).read_text())["regions"]]
+            self.assertEqual(sorted(widths), [14, 17] if trim else [20, 40])
+            del project["atlas_packs"]
+            project["runtime"] = {"skeleton": exported["skeleton"], "atlases": [atlas]}
+            self.project.write_text(json.dumps(project), encoding="utf-8")
+            at = self.draw_known_rig()
+            pictures.append([at(x, y) for y in range(-40, 140) for x in range(-90, 90)])
+        self.assertIn((6 * 5, 2 * 5, 200), pictures[0])
+        self.assertTrue(pictures[0] == pictures[1], "the picture differs")
+
     def test_bones_are_drawn_on_the_joints(self):
         plain = self.draw_known_rig()
         bones = self.draw_known_rig("bones=true")

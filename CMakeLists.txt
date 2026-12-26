@@ -696,6 +696,15 @@ target_link_libraries(marrow_timeline_model_tests
         marrow_editor
 )
 
+add_executable(marrow_rig_rule_tests
+    src/tests/rig_rule_tests.cpp
+)
+
+target_link_libraries(marrow_rig_rule_tests
+    PRIVATE
+        marrow_editor
+)
+
 add_executable(marrow_mesh_weight_model_tests
     src/tests/mesh_weight_model_tests.cpp
 )
@@ -1304,6 +1313,15 @@ if(BUILD_TESTING)
     set_tests_properties(marrow.timeline_graph_model PROPERTIES
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         LABELS "editor;timeline;graph;unit;noninteractive"
+    )
+
+    add_test(
+        NAME marrow.rig_rules
+        COMMAND marrow_rig_rule_tests
+    )
+    set_tests_properties(marrow.rig_rules PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        LABELS "runtime;editor;unit;noninteractive"
     )
 
     add_test(

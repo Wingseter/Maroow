@@ -36,12 +36,12 @@ not related by arithmetic. Count rows directly.
 | **D** | Compiler blindness — a list or chain the compiler cannot police | A consumer-side test, or `-Werror=switch` |
 | **E** | Known product defect — wrong or surprising behaviour, unfixed | A product story |
 | **F** | Permanently open — quantified over a set the program cannot enumerate | A decision nobody has taken |
-| **G** | Human/hardware required — Photoshop, an interactive host, a GPU, a second volume | Not an agent |
+| **G** | Human/hardware required — an interactive host, a GPU, a second volume | Not an agent |
 | **I** | Deliberate decision — intended behaviour, recorded so it is not re-litigated | Nobody, unless the decision changes |
 
 **Class I is a MAR-191 split, and it is the most useful thing in this table.**
 The eight classes this story inherited put "a PSD reimport erases every skin"
-and "`--auto-close` bypasses the prompt by design" in the same bucket. Fourteen
+and "`--auto-close` bypasses the prompt by design" in the same bucket. Sixteen
 rows below are a recorded decision rather than a defect. A reader scanning for
 work to do should read **E**, not **E ∪ I**.
 
@@ -64,6 +64,7 @@ work to do should read **E**, not **E ∪ I**.
 | L-A13 | MAR-182's `absorb_close_request` / `cancel_close_request()` call site lives in the real main loop and is covered only by a manual check | 182 |
 | L-A14 | MAR-189's A5/A6 do not go through the C ABI — `MarrowProject` is opaque outside `marrow_c.cpp` | 189 |
 | L-A15 | MAR-190's scrolling path is never exercised by a mouse — F1/F2 use a plan that fits the modal | 190 |
+| L-A16 | No PSD written by Photoshop is checked in. The record order rests on O1's byte check of the fixture and the synthesiser and on [the evidence note](psd-record-order.md) | drawing fixes, 2026-12-25 |
 
 ## B — evidence gap
 
@@ -133,9 +134,19 @@ work to do should read **E**, not **E ∪ I**.
 | L-E14 | New writes `active_animation: "idle"` for a rig that may have no `idle` clip | 181 |
 | L-E15 | MAR-187's Fix button was **off-window** until F1 found it — a default `Selectable` spans the content region, so the `SameLine()` button landed past the right edge, unreachable by mouse. Fixed; recorded because every UI-free case passed the whole time | 187 |
 | L-E16 | **A pixel-only PSD edit is not stale.** Same layers, same classification, same digest; the reimport proceeds and the new pixels ship | 190 |
-| L-E17 | **Region art is drawn upside down.** World y points up in the viewport and in `marrow render`, but `src/renderer/module.cpp:2087-2098` and `:3175-3186` give the corner with the smallest y the top row of the image. Seen with an arm region whose upper half is red and lower half green: green came out above red. A Spine region attachment does the same after import, because `build_region_quad` and its uvs (`src/runtime/spine_import.cpp:1099`, `:1670`) pair them the same way; Spine meshes keep their own uvs and are right. A PSD import is upside down as a whole, because its layer positions keep y pointing down (`src/editor/psd_import.cpp:972`, `:1125`) | `marrow render`, 2026-12-25 |
-| L-E18 | **Atlas regions packed with `rotate` show the wrong pixels.** The loader reads `rotate_degrees` (`src/runtime/atlas.cpp:322`) and nothing in the renderer uses it. Seen in the Spine owl example, whose leaves 2, 3, 5 and 7 and third tail feather show other parts of the atlas; `"rotate": 90` on every region of `player_idle.matl` leaves the image byte-identical | `marrow render`, 2026-12-25 |
-| L-E19 | **Parts that a rig hides in its setup pose are shown.** `Skeleton::apply_active_skin_attachments` (`src/runtime/skeleton_skin.cpp`) puts a skin's only attachment into a slot whose setup attachment is empty. Seen in the Spine spineboy example, which opens behind its portal and with the crosshair, although `slots.list` gives both slots an empty setup attachment; emptying the one of `arm_l` in `player_idle.mskl` leaves the image byte-identical | `marrow render`, 2026-12-25 |
+| L-E20 | Spine import: keys of IK, transform, path and physics constraints are dropped with only a diagnostic (`parse_animations` in `spine_import.cpp`), and so are all physics constraints and the path constraint of the tank example | drawing fixes, 2026-12-25 |
+| L-E21 | Spine import: of the tracks of a bone only `rotate`, `translate`, `scale` and `shear` are kept, of a slot only `attachment` and `color`. All others are dropped with only a diagnostic that counts them (`report_skipped_timelines`): the slot colours `rgba`, `rgb`, `alpha`, `rgba2` and `rgb2`, tracks of one axis such as `translatex` or `scaley`, bone `inherit` keys, and the `deform` and `sequence` keys under `attachments`. The five examples lose 10 `rgba`, 52 `rgba2` and 38 `deform` tracks. An animation with `deform` at its top level is refused with the whole file | drawing fixes, 2026-12-25 |
+| L-E22 | Spine import: a Marrow key has one curve for x and y. When Spine's two differ, both get one between them, closer to the axis that moves more (weighted by the square of its way). 470 keys in the examples (266 in raptor, 204 in spineboy), up to 98 units off in raptor's jump | drawing fixes, 2026-12-25 |
+| L-E23 | A transform constraint adds its offset in world axes and mixes local rotation, scale and shear; Spine turns the offset with the target bone and mixes world values. Spineboy's back shoulder, measured against its parent, is 15 to 30 units off in idle, walk and run and up to 53 in death. A Spine file with a `local` or `relative` transform constraint is refused as a whole, with a message | drawing fixes, 2026-12-25 |
+| L-E24 | The order of constraints across kinds is lost on a Spine import: Marrow always evaluates path, transform, IK, physics | drawing fixes, 2026-12-25 |
+| L-E25 | Spine import: a curve between two keys of equal value becomes linear (`build_curve_value`), because Marrow stores control values relative to the difference of the two. The error is not measured | drawing fixes, 2026-12-25 |
+| L-E26 | A Spine atlas with stripped whitespace (`offsets:`) is imported as if nothing had been stripped, without a message. It needs the original size and offset in `.matl`, the loader, the C struct and `mesh_uv`, and region quads cut to the packed rectangle. None of the five example atlases uses it | drawing fixes, 2026-12-25 |
+| L-E27 | **A thin dark line around untrimmed art with linear filtering.** The transparent pixels of a packed page are black, and linear filtering mixes them into the edge: 1.5 % of the pixels of a packed test atlas, 0.0 % with nearest filtering or with `trim` | drawing fixes, 2026-12-25 |
+| L-E28 | The PSD import reads no opacity, clipping, blend mode or layer effect, neither of a layer nor of a group. `clipping-grouped.psd` of psd-tools differs from its flattened picture in 99 % of its pixels for that reason | drawing fixes, 2026-12-25 |
+| L-E29 | **A PSD with a layer mask is refused as a whole.** `parse_layer_records` decodes the mask channel (id -2) with the size of the layer instead of the size of the mask, and answers with an RLE or channel length error that does not name the mask. Seen with `masks/2.psd` and `mask-density-layermask.psd` of psd-tools | drawing fixes, 2026-12-25 |
+| L-E30 | **IK uses approximate angles** (`fast_atan2f` and its neighbours in `skeleton_constraints.cpp`), at most 0.005 radians off. That is the whole difference that remains in the setup poses of raptor and spineboy, about 1 unit. When the first of two bones is much shorter than the second, its angle can be 8 degrees off (10 and 67 units, a random rig). With exact functions all of these are exact | drawing fixes, 2026-12-25 |
+| L-E31 | The curve table has 64 steps (`kCubicBezierLutSize`), so a curve that starts or ends vertically is off for the first or last 1/63 of its time: up to 9 degrees in spineboy's `idle-turn` | drawing fixes, 2026-12-25 |
+| L-E32 | **A broken file can still read past an array or cast a number out of range.** Found by reading 9,652 randomly broken files with ASan and UBSan; all of it is older than the drawing fixes. A path vertex near 1e30 makes the path length infinite, and `sample_path_distance` reads one sample past the end. `parse_index_array` and both `validate_format_version` (`.mskl`, `.matl`) cast a number to an integer before they check its size. A PSD layer with huge bounds reserves its full size, gigabytes, before its data is read | drawing fixes, 2026-12-25 |
 
 ## F — permanently open
 
@@ -149,7 +160,6 @@ work to do should read **E**, not **E ∪ I**.
 
 | L# | Limitation | Recorded by |
 |---|---|---|
-| L-G1 | **Photoshop's real layer-record order is unverifiable here and requires Photoshop.** MAR-191's **O1** measured the half that *is* measurable — the importer **refuses** the inverse record order by exact message, over-determined by a second guard — which settles what would happen, not what Photoshop emits. The row stays open and stays class **G**. If the real order is the inverse, a group-bearing real PSD produces a planning error and the user sees MAR-190's planning-failure path (N4) reporting the parser's own message — contained, not removed. The parser requires each group's `lsct` 1/2 header before its children and the `lsct` 3 divider after; both fixtures and the synthesiser are authored that way. This is a **G**, not a macOS limitation — no future agent story can close it | 188, 190 |
 | L-G2 | The MCP client half (`tools/mcp/test_client.py`) is hand-run and not in CTest. It needs the agent socket, not a window: on 2026-12-25 it passed against a small program that opens a project in an `EditorSession`, starts `AgentSocketServer` and calls `drain_commands` in a loop | 185, 189, 191, corrected 2026-12-25 |
 | L-G3 | A process without GPU access, as in some sandboxes, cannot create a Metal device: `marrow render` then answers `render_unavailable`, and `marrow_renderer_sample` needs `--skip-render`. This row used to say so of the whole host; measured on 2026-12-25, both draw offscreen here | 191, corrected by `marrow render` |
 | L-G4 | A real cross-device rename needs a second volume; this machine has one | 180, 189 |
@@ -173,11 +183,17 @@ work to do should read **E**, not **E ∪ I**.
 | L-I12 | MAR-189's AC5 approval clause is read as editor-only; MCP gets no approve tool, following `agent.resume`'s "only the editor can restore access". A stricter reading needs a 67th operation | 189 |
 | L-I13 | MAR-189's skins refusal is **unconditional** for a project carrying hand-authored skins on layers the PSD still produces — narrow sense: no remedy exists; wide sense: validation refuses. Both were measured and both are true; they are different senses of "blocked" | 189 |
 | L-I14 | MAR-190's staleness digest covers identity and classification only — it is **MAR-189's two-field `identity=change;` list**, not the ten-field tuple MAR-190's design specified, so a provenance edit renaming a stored `slot_name` leaves the modal showing `current_slot: X` while the commit uses `current_slot: Y`. **Inherited deliberately**: a stricter MAR-190-local digest would make the same edit stale on the editor path and not on the agent path, and an inconsistent contract between two entry points is worse than one recorded gap. Raised as a follow-up for the digest's owner | 190 |
+| L-I15 | An attachment **key** may name an attachment of a skin that is not active, and shows it; Spine does not. The `mesh_base` skin of `player_idle` and `marrow.runtime_fixture_smoke` depend on it | drawing fixes, 2026-12-25 |
+| L-I16 | When a transform constraint acts on a sheared or mirrored bone and a later one moves its parent, Spine 4.2 (`Bone.updateAppliedTransform`) shrinks the bone's y axis by the cosine of the shear, and turns a mirrored bone back. Marrow keeps both. A difference from Spine, not a fault | drawing fixes, 2026-12-25 |
 
 ## The count, and where it disagrees with its own prediction
 
-**86 rows in 8 classes** — A 15, B 18, C 10, D 5, E 16, F 3, G 5, I 14, before
-L-E17 to L-E19 were added on 2026-12-25 —
+**101 rows in 8 classes** — A 16, B 18, C 10, D 5, E 29, F 3, G 4, I 16 — after the
+drawing fixes of 2026-12-25. They closed L-E17 to L-E19 (upside-down art, regions
+packed with `rotate`, hidden parts drawn) and L-G1 (Photoshop's layer order, now in
+[psd-record-order.md](psd-record-order.md)); those numbers are not used again.
+
+At MAR-191 it was **86 rows in 8 classes** — A 15, B 18, C 10, D 5, E 16, F 3, G 5, I 14 —
 against a pre-registered **73 in 8 classes** (A 12, B 11, C 9, D 4, E 22, F 3,
 G 5, H 7). The prediction was made against **74 bullets in 8 sections**; the
 sweep ran against **84 in 9**, because MAR-189 landed in between. Reported as a

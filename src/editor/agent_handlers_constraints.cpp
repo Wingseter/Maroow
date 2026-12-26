@@ -4,6 +4,7 @@
 #include "marrow/editor/constraint_catalog.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <string>
 #include <string_view>
@@ -421,12 +422,9 @@ struct TransformConstraintTraits {
             !apply_transform_offsets_if_present(args, &edit->offsets, error_out)) {
             return false;
         }
-        if (edit->rotate_mix < 0.0 || edit->rotate_mix > 1.0 ||
-            edit->translate_mix < 0.0 || edit->translate_mix > 1.0 ||
-            edit->scale_mix < 0.0 || edit->scale_mix > 1.0 ||
-            edit->shear_mix < 0.0 || edit->shear_mix > 1.0) {
-            *error_out =
-                "transform constraint mix values must stay within [0, 1].";
+        if (!std::isfinite(edit->rotate_mix) || !std::isfinite(edit->translate_mix) ||
+            !std::isfinite(edit->scale_mix) || !std::isfinite(edit->shear_mix)) {
+            *error_out = "transform constraint mix values must be finite.";
             return false;
         }
         return true;

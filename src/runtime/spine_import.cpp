@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -34,6 +35,7 @@ struct SpineSlotInfo {
     std::size_t bone_index{0};
     std::string bone_name;
     std::string setup_attachment;
+    SlotColor setup_color;
 };
 
 struct AttachmentRecord {
@@ -769,6 +771,8 @@ struct CurveSegment {
 
 constexpr double kCurveSegmentTolerance = 1e-6;
 constexpr double kCurveComponentMatchTolerance = 1e-2;
+// Spine writes the times of a curve with fewer digits than the times of the keys.
+constexpr double kCurveTimeRounding = 1e-3;
 
 bool curve_segments_match(
     const std::array<double, 4>& left,
@@ -782,42 +786,6 @@ bool curve_segments_match(
     return true;
 }
 
-bool control_points_fit_segment(
-    const std::array<double, 4>& control_points,
-    const CurveSegment& segment) {
-    const double duration = segment.end_time - segment.start_time;
-    if (duration <= kCurveSegmentTolerance) {
-        return false;
-    }
-
-    return control_points[0] >= segment.start_time - kCurveSegmentTolerance &&
-        control_points[0] <= segment.end_time + kCurveSegmentTolerance &&
-        control_points[2] >= segment.start_time - kCurveSegmentTolerance &&
-        control_points[2] <= segment.end_time + kCurveSegmentTolerance &&
-        control_points[0] <= control_points[2] + kCurveSegmentTolerance;
-}
-
-std::optional<std::array<double, 4>> normalize_spine_curve_segment(
-    const std::array<double, 4>& control_points,
-    const CurveSegment& segment) {
-    const double duration = segment.end_time - segment.start_time;
-    if (duration <= kCurveSegmentTolerance) {
-        return std::nullopt;
-    }
-
-    const double value_range = segment.end_value - segment.start_value;
-    if (std::abs(value_range) <= kCurveSegmentTolerance) {
-        return std::nullopt;
-    }
-
-    return std::array<double, 4>{
-        (control_points[0] - segment.start_time) / duration,
-        (control_points[1] - segment.start_value) / value_range,
-        (control_points[2] - segment.start_time) / duration,
-        (control_points[3] - segment.start_value) / value_range,
-    };
-}
-
 Value make_curve_array_value(const std::array<double, 4>& control_points) {
     Value::Array output;
     output.reserve(control_points.size());
@@ -827,24 +795,9 @@ Value make_curve_array_value(const std::array<double, 4>& control_points) {
     return make_array_value(std::move(output));
 }
 
-std::array<double, 4> sanitize_normalized_curve(std::array<double, 4> control_points) {
-    control_points[0] = std::clamp(control_points[0], 0.0, 1.0);
-    control_points[2] = std::clamp(control_points[2], 0.0, 1.0);
-    if (control_points[0] > control_points[2]) {
-        std::swap(control_points[0], control_points[2]);
-    }
-    return control_points;
-}
-
-std::string invalid_bezier_curve_message(std::size_t segment_count) {
-    if (segment_count <= 1U) {
-        return "bezier curves must contain exactly 4 control point numbers";
-    }
-
-    return "bezier curves must contain exactly 4 control point numbers or " +
-        std::to_string(segment_count * 4U) + " numbers for the animated components";
-}
-
+/// Spine 4 writes four numbers per component: the time and value of both control points.
+/// `segments` is null for the 3.x color track, whose four numbers are already normalized,
+/// and `segment_count` is 0 on the last key of a track, whose curve has no meaning.
 Value build_curve_value(
     const ImportContext* warning_context,
     const Document& document,
@@ -879,162 +832,97 @@ Value build_curve_value(
     }
 
     if (curve_value->is_array()) {
-        const Value::Array& curve_array = curve_value->as_array();
-        const std::size_t curve_value_count = curve_array.size();
-        if (curve_value_count != 4U &&
-            (segment_count == 0U || curve_value_count != segment_count * 4U)) {
+        std::vector<double> numbers;
+        if (const auto error =
+                parse_number_array(document, *curve_value, curve_path, &numbers)) {
+            throw *error;
+        }
+        if (segments != nullptr && segment_count == 0U) {
+            return make_string_value("linear");
+        }
+
+        const std::size_t expected_count = segments == nullptr ? 4U : segment_count * 4U;
+        if (numbers.size() != expected_count) {
             throw validation_error(
                 document,
                 curve_value->location(),
                 curve_path,
-                invalid_bezier_curve_message(segment_count));
+                "bezier curves must contain exactly " + std::to_string(expected_count) +
+                    " control point numbers");
+        }
+        if (segments == nullptr) {
+            return make_curve_array_value({
+                std::clamp(numbers[0], 0.0, 1.0),
+                numbers[1],
+                std::clamp(numbers[2], 0.0, 1.0),
+                numbers[3]});
         }
 
-        const auto read_control_points = [&](std::size_t offset) {
-            std::array<double, 4> control_points{};
-            for (std::size_t index = 0; index < control_points.size(); ++index) {
-                const Value& control_point = curve_array[offset + index];
-                if (const auto error = json::require_type(
-                        document,
-                        control_point,
-                        Value::Type::Number,
-                        curve_path + "[" + std::to_string(offset + index) + "]")) {
-                    throw *error;
-                }
-
-                control_points[index] = control_point.as_number();
-            }
-            return control_points;
-        };
-
-        if (curve_value_count == 4U) {
-            std::array<double, 4> control_points = read_control_points(0U);
-            if (segment_count == 1U && control_points_fit_segment(control_points, segments[0])) {
-                const auto normalized_curve =
-                    normalize_spine_curve_segment(control_points, segments[0]);
-                if (!normalized_curve.has_value()) {
-                    return make_string_value("linear");
-                }
-                return make_curve_array_value(sanitize_normalized_curve(*normalized_curve));
-            }
-            if (segment_count == 1U &&
-                (control_points[0] < -kCurveSegmentTolerance ||
-                 control_points[0] > 1.0 + kCurveSegmentTolerance ||
-                 control_points[2] < -kCurveSegmentTolerance ||
-                 control_points[2] > 1.0 + kCurveSegmentTolerance)) {
-                control_points[0] = std::clamp(
-                    control_points[0],
-                    segments[0].start_time,
-                    segments[0].end_time);
-                control_points[2] = std::clamp(
-                    control_points[2],
-                    segments[0].start_time,
-                    segments[0].end_time);
-                if (control_points[0] > control_points[2]) {
-                    std::swap(control_points[0], control_points[2]);
-                }
-                if (control_points_fit_segment(control_points, segments[0])) {
-                    if (warning_context != nullptr) {
-                        append_import_diagnostic(
-                            *warning_context,
-                            SpineImportDiagnosticSeverity::Warning,
-                            "bezier_control_points_clamped",
-                            curve_path,
-                            "clamped bezier control point times into the keyframe segment");
-                    }
-                    const auto normalized_curve =
-                        normalize_spine_curve_segment(control_points, segments[0]);
-                    if (!normalized_curve.has_value()) {
-                        return make_string_value("linear");
-                    }
-                    return make_curve_array_value(sanitize_normalized_curve(*normalized_curve));
-                }
-            }
-
-            return make_curve_array_value(sanitize_normalized_curve(control_points));
-        }
-
-        std::optional<std::array<double, 4>> shared_curve;
-        std::array<double, 4> accumulated_curve{};
-        std::size_t accumulated_curve_count = 0U;
-        bool approximated_multi_component_curve = false;
+        std::vector<std::array<double, 4>> component_curves;
+        std::vector<double> component_weights;
+        double total_weight = 0.0;
+        bool clamped = false;
         for (std::size_t segment_index = 0; segment_index < segment_count; ++segment_index) {
-            std::array<double, 4> control_points =
-                read_control_points(segment_index * 4U);
-            if (!control_points_fit_segment(control_points, segments[segment_index])) {
-                control_points[0] = std::clamp(
-                    control_points[0],
-                    segments[segment_index].start_time,
-                    segments[segment_index].end_time);
-                control_points[2] = std::clamp(
-                    control_points[2],
-                    segments[segment_index].start_time,
-                    segments[segment_index].end_time);
-                if (control_points[0] > control_points[2]) {
-                    std::swap(control_points[0], control_points[2]);
-                }
-
-                if (!control_points_fit_segment(control_points, segments[segment_index])) {
-                    throw validation_error(
-                        document,
-                        curve_value->location(),
-                        curve_path,
-                        "multi-component bezier control point times must stay within the keyframe segment");
-                }
-                if (warning_context != nullptr) {
-                    append_import_diagnostic(
-                        *warning_context,
-                        SpineImportDiagnosticSeverity::Warning,
-                        "bezier_control_points_clamped",
-                        curve_path,
-                        "clamped multi-component bezier control point times into the keyframe segment");
-                }
-            }
-
-            const auto normalized_curve =
-                normalize_spine_curve_segment(control_points, segments[segment_index]);
-            if (!normalized_curve.has_value()) {
+            const CurveSegment& segment = segments[segment_index];
+            const double duration = segment.end_time - segment.start_time;
+            const double value_range = segment.end_value - segment.start_value;
+            if (duration <= kCurveSegmentTolerance ||
+                std::abs(value_range) <= kCurveSegmentTolerance) {
                 continue;
             }
 
-            for (std::size_t index = 0; index < accumulated_curve.size(); ++index) {
-                accumulated_curve[index] += (*normalized_curve)[index];
+            std::array<double, 4> curve{};
+            for (std::size_t index = 0; index < curve.size(); index += 2U) {
+                const double time = numbers[segment_index * 4U + index];
+                const double value = numbers[segment_index * 4U + index + 1U];
+                const double time_in_segment =
+                    std::clamp(time, segment.start_time, segment.end_time);
+                clamped |= std::abs(time - time_in_segment) > kCurveTimeRounding;
+                curve[index] = (time_in_segment - segment.start_time) / duration;
+                curve[index + 1U] = (value - segment.start_value) / value_range;
             }
-            ++accumulated_curve_count;
-
-            if (!shared_curve.has_value()) {
-                shared_curve = normalized_curve;
-                continue;
-            }
-
-            if (!curve_segments_match(
-                    *shared_curve,
-                    *normalized_curve,
-                    kCurveComponentMatchTolerance)) {
-                approximated_multi_component_curve = true;
-            }
+            component_curves.push_back(curve);
+            component_weights.push_back(value_range * value_range);
+            total_weight += component_weights.back();
         }
-
-        if (!shared_curve.has_value()) {
+        if (clamped && warning_context != nullptr) {
+            append_import_diagnostic(
+                *warning_context,
+                SpineImportDiagnosticSeverity::Warning,
+                "bezier_control_points_clamped",
+                curve_path,
+                "clamped bezier control point times into the keyframe segment");
+        }
+        if (component_curves.empty()) {
             return make_string_value("linear");
         }
-        if (approximated_multi_component_curve && accumulated_curve_count > 0U) {
-            std::array<double, 4> averaged_curve{};
-            for (std::size_t index = 0; index < averaged_curve.size(); ++index) {
-                averaged_curve[index] =
-                    accumulated_curve[index] / static_cast<double>(accumulated_curve_count);
-            }
-            if (warning_context != nullptr) {
-                append_import_diagnostic(
-                    *warning_context,
-                    SpineImportDiagnosticSeverity::Warning,
-                    "multi_component_curve_approximated",
-                    curve_path,
-                    "approximated multi-component bezier curves to a shared interpolation curve");
-            }
-            return make_curve_array_value(sanitize_normalized_curve(averaged_curve));
+        if (std::all_of(
+                component_curves.begin(),
+                component_curves.end(),
+                [&](const std::array<double, 4>& curve) {
+                    return curve_segments_match(
+                        component_curves.front(), curve, kCurveComponentMatchTolerance);
+                })) {
+            return make_curve_array_value(component_curves.front());
         }
-        return make_curve_array_value(sanitize_normalized_curve(*shared_curve));
+
+        // The squares give the smallest error: an axis that hardly moves hardly bends the other.
+        std::array<double, 4> shared_curve{};
+        for (std::size_t component = 0; component < component_curves.size(); ++component) {
+            for (std::size_t index = 0; index < shared_curve.size(); ++index) {
+                shared_curve[index] += component_curves[component][index] *
+                    component_weights[component] / total_weight;
+            }
+        }
+        if (warning_context != nullptr) {
+            append_import_diagnostic(
+                *warning_context,
+                SpineImportDiagnosticSeverity::Warning,
+                "multi_component_curve_approximated",
+                curve_path,
+                "approximated multi-component bezier curves to a shared interpolation curve");
+        }
+        return make_curve_array_value(shared_curve);
     }
 
     if (!curve_value->is_number()) {
@@ -1306,22 +1194,35 @@ std::optional<LoadError> parse_bones(
             return error;
         }
 
-        if (const Value* transform_value = find_optional_member(bone_value, "transform")) {
+        if (const auto error = read_optional_number(
+                document,
+                bone_value,
+                "length",
+                bone_path,
+                &bone.length)) {
+            return error;
+        }
+
+        // Spine 4.2 renamed `transform` to `inherit`.
+        const char* inherit_key =
+            find_optional_member(bone_value, "inherit") != nullptr ? "inherit" : "transform";
+        if (const Value* inherit_value = find_optional_member(bone_value, inherit_key)) {
+            const std::string inherit_path = bone_path + "." + inherit_key;
             if (const auto error = json::require_type(
                     document,
-                    *transform_value,
+                    *inherit_value,
                     Value::Type::String,
-                    bone_path + ".transform")) {
+                    inherit_path)) {
                 return error;
             }
             const std::optional<BoneInherit> inherit =
-                parse_spine_transform_mode(transform_value->as_string());
+                parse_spine_transform_mode(inherit_value->as_string());
             if (!inherit.has_value()) {
                 return validation_error(
                     document,
-                    transform_value->location(),
-                    bone_path + ".transform",
-                    "bone transform mode must be normal, onlyTranslation, "
+                    inherit_value->location(),
+                    inherit_path,
+                    "bone inherit mode must be normal, onlyTranslation, "
                     "noRotationOrReflection, noScale, or noScaleOrReflection");
             }
             bone.inherit = *inherit;
@@ -1365,6 +1266,9 @@ std::optional<LoadError> parse_bones(
         }
         if (bone.setup_pose.shear_y != 0.0) {
             output_bone.emplace("shearY", make_number_value(bone.setup_pose.shear_y));
+        }
+        if (bone.length > 0.0F) {
+            output_bone.emplace("length", make_number_value(bone.length));
         }
         if (bone.inherit != BoneInherit::Normal) {
             switch (bone.inherit) {
@@ -1548,6 +1452,16 @@ std::optional<LoadError> parse_slots(
             return error;
         }
 
+        if (color.has_value()) {
+            if (const auto error = parse_hex_color(
+                    document,
+                    *find_optional_member(slot_value, "color"),
+                    slot_path + ".color",
+                    &slot.setup_color)) {
+                return error;
+            }
+        }
+
         std::optional<std::string> dark_color;
         if (const auto error = parse_optional_color_string(
                 document,
@@ -1667,15 +1581,11 @@ std::optional<LoadError> build_region_mesh_attachment(
     triangles.push_back(make_number_value(3));
     triangles.push_back(make_number_value(0));
 
+    // build_region_quad starts at the bottom left; v runs down from the top of the art.
     Value::Array uvs;
-    uvs.push_back(make_number_value(0.0));
-    uvs.push_back(make_number_value(0.0));
-    uvs.push_back(make_number_value(1.0));
-    uvs.push_back(make_number_value(0.0));
-    uvs.push_back(make_number_value(1.0));
-    uvs.push_back(make_number_value(1.0));
-    uvs.push_back(make_number_value(0.0));
-    uvs.push_back(make_number_value(1.0));
+    for (const double coordinate : {0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0}) {
+        uvs.push_back(make_number_value(coordinate));
+    }
 
     Value::Object attachment_object;
     attachment_object.emplace("attachment", make_string_value(std::string(attachment_name)));
@@ -2725,6 +2635,27 @@ std::optional<LoadError> parse_string_list_member(
     return std::nullopt;
 }
 
+/// A converted constraint and its `order`.
+using OrderedConstraint = std::pair<int, Value>;
+
+/// Spine evaluates constraints by `order`, whatever their place in the file; Marrow evaluates
+/// the constraints of one kind as they are listed.
+Value make_constraint_list(std::vector<OrderedConstraint> constraints) {
+    std::stable_sort(
+        constraints.begin(),
+        constraints.end(),
+        [](const OrderedConstraint& left, const OrderedConstraint& right) {
+            return left.first < right.first;
+        });
+
+    Value::Array output;
+    output.reserve(constraints.size());
+    for (OrderedConstraint& constraint : constraints) {
+        output.push_back(std::move(constraint.second));
+    }
+    return make_array_value(std::move(output));
+}
+
 std::optional<LoadError> parse_ik_constraints(
     const ImportContext& context,
     Value* ik_out) {
@@ -2742,7 +2673,7 @@ std::optional<LoadError> parse_ik_constraints(
         return error;
     }
 
-    Value::Array constraints;
+    std::vector<OrderedConstraint> constraints;
     constraints.reserve(ik_value->as_array().size());
     for (std::size_t index = 0; index < ik_value->as_array().size(); ++index) {
         const Value& constraint_value = ik_value->as_array()[index];
@@ -2752,6 +2683,12 @@ std::optional<LoadError> parse_ik_constraints(
                 constraint_value,
                 Value::Type::Object,
                 constraint_path)) {
+            return error;
+        }
+
+        int order = 0;
+        if (const auto error = read_optional_integer(
+                document, constraint_value, "order", constraint_path, &order)) {
             return error;
         }
 
@@ -2841,10 +2778,10 @@ std::optional<LoadError> parse_ik_constraints(
         output_constraint.emplace("bendPositive", make_boolean_value(bend_positive));
         output_constraint.emplace("compress", make_boolean_value(compress));
         output_constraint.emplace("stretch", make_boolean_value(stretch));
-        constraints.push_back(make_object_value(std::move(output_constraint)));
+        constraints.emplace_back(order, make_object_value(std::move(output_constraint)));
     }
 
-    *ik_out = make_array_value(std::move(constraints));
+    *ik_out = make_constraint_list(std::move(constraints));
     return std::nullopt;
 }
 
@@ -2865,7 +2802,7 @@ std::optional<LoadError> parse_transform_constraints(
         return error;
     }
 
-    Value::Array constraints;
+    std::vector<OrderedConstraint> constraints;
     constraints.reserve(transform_value->as_array().size());
     for (std::size_t index = 0; index < transform_value->as_array().size(); ++index) {
         const Value& constraint_value = transform_value->as_array()[index];
@@ -2875,6 +2812,12 @@ std::optional<LoadError> parse_transform_constraints(
                 constraint_value,
                 Value::Type::Object,
                 constraint_path)) {
+            return error;
+        }
+
+        int order = 0;
+        if (const auto error = read_optional_integer(
+                document, constraint_value, "order", constraint_path, &order)) {
             return error;
         }
 
@@ -3021,6 +2964,38 @@ std::optional<LoadError> parse_transform_constraints(
             return error;
         }
 
+        // Spine 4 renamed the mixes and split two of them by axis.
+        const std::pair<const char*, double*> mixes[] = {
+            {"mixRotate", &rotate_mix},
+            {"mixX", &translate_mix},
+            {"mixScaleX", &scale_mix},
+            {"mixShearY", &shear_mix},
+        };
+        for (const auto& [key, mix] : mixes) {
+            if (const auto error = read_optional_number(
+                    document, constraint_value, key, constraint_path, mix)) {
+                return error;
+            }
+        }
+        const std::tuple<const char*, const char*, double> axis_mixes[] = {
+            {"mixX", "mixY", translate_mix},
+            {"mixScaleX", "mixScaleY", scale_mix},
+        };
+        for (const auto& [x_key, y_key, x_mix] : axis_mixes) {
+            double y_mix = x_mix;
+            if (const auto error = read_optional_number(
+                    document, constraint_value, y_key, constraint_path, &y_mix)) {
+                return error;
+            }
+            if (y_mix != x_mix) {
+                std::ostringstream message;
+                message << "transform constraint '" << name << "' has " << x_key << ' ' << x_mix
+                        << " and " << y_key << ' ' << y_mix << "; imported " << x_mix
+                        << " for both axes";
+                append_import_warning(context, message.str());
+            }
+        }
+
         Value::Object offset;
         offset.emplace("rotation", make_number_value(rotation));
         offset.emplace("x", make_number_value(x));
@@ -3039,10 +3014,10 @@ std::optional<LoadError> parse_transform_constraints(
         output_constraint.emplace("scaleMix", make_number_value(scale_mix));
         output_constraint.emplace("shearMix", make_number_value(shear_mix));
         output_constraint.emplace("offset", make_object_value(std::move(offset)));
-        constraints.push_back(make_object_value(std::move(output_constraint)));
+        constraints.emplace_back(order, make_object_value(std::move(output_constraint)));
     }
 
-    *transform_out = make_array_value(std::move(constraints));
+    *transform_out = make_constraint_list(std::move(constraints));
     return std::nullopt;
 }
 
@@ -3063,7 +3038,7 @@ std::optional<LoadError> parse_path_constraints(
         return error;
     }
 
-    Value::Array constraints;
+    std::vector<OrderedConstraint> constraints;
     constraints.reserve(path_value->as_array().size());
     for (std::size_t index = 0; index < path_value->as_array().size(); ++index) {
         const Value& constraint_value = path_value->as_array()[index];
@@ -3073,6 +3048,12 @@ std::optional<LoadError> parse_path_constraints(
                 constraint_value,
                 Value::Type::Object,
                 constraint_path)) {
+            return error;
+        }
+
+        int order = 0;
+        if (const auto error = read_optional_integer(
+                document, constraint_value, "order", constraint_path, &order)) {
             return error;
         }
 
@@ -3286,10 +3267,10 @@ std::optional<LoadError> parse_path_constraints(
         output_constraint.emplace("spacingMode", make_string_value(std::move(spacing_mode_value)));
         output_constraint.emplace("rotateMix", make_number_value(rotate_mix));
         output_constraint.emplace("translateMix", make_number_value(translate_mix));
-        constraints.push_back(make_object_value(std::move(output_constraint)));
+        constraints.emplace_back(order, make_object_value(std::move(output_constraint)));
     }
 
-    *path_out = make_array_value(std::move(constraints));
+    *path_out = make_constraint_list(std::move(constraints));
     return std::nullopt;
 }
 
@@ -3393,6 +3374,86 @@ std::optional<LoadError> parse_events(
 
     *events_out = make_object_value(std::move(events));
     return std::nullopt;
+}
+
+/// Before the first key of a track Spine shows the setup pose; Marrow holds that key.
+void prepend_setup_key(Value::Array* keyframes, Value::Object setup_key) {
+    if (keyframes->empty() ||
+        find_optional_member(keyframes->front(), "time")->as_number() <= 0.0) {
+        return;
+    }
+    setup_key.emplace("time", make_number_value(0.0));
+    keyframes->insert(keyframes->begin(), make_object_value(std::move(setup_key)));
+}
+
+void prepend_setup_vector_key(Value::Array* keyframes, double x, double y) {
+    prepend_setup_key(
+        keyframes,
+        {{"x", make_number_value(x)},
+         {"y", make_number_value(y)},
+         {"curve", make_string_value("stepped")}});
+}
+
+Value make_name_array_value(const std::vector<std::string>& names) {
+    Value::Array output;
+    output.reserve(names.size());
+    for (const std::string& name : names) {
+        output.push_back(make_string_value(name));
+    }
+    return make_array_value(std::move(output));
+}
+
+using TimelineCounts = std::map<std::string, std::size_t>;
+
+void count_other_timelines(
+    const Value& tracks_value,
+    std::initializer_list<std::string_view> known_names,
+    TimelineCounts* counts) {
+    for (const auto& [timeline_name, timeline_value] : tracks_value.as_object()) {
+        if (std::find(known_names.begin(), known_names.end(), timeline_name) ==
+            known_names.end()) {
+            ++(*counts)[timeline_name];
+        }
+    }
+}
+
+void count_timelines(const Value& value, std::size_t levels_above, TimelineCounts* counts) {
+    if (!value.is_object()) {
+        return;
+    }
+    for (const auto& [name, member] : value.as_object()) {
+        if (levels_above == 0U) {
+            ++(*counts)[name];
+        } else {
+            count_timelines(member, levels_above - 1U, counts);
+        }
+    }
+}
+
+void report_skipped_timelines(
+    const ImportContext& context,
+    std::string_view kind,
+    std::string path,
+    const TimelineCounts& counts) {
+    if (counts.empty()) {
+        return;
+    }
+
+    std::string message = "skipped unsupported Spine " + std::string(kind) + " timelines: ";
+    bool first = true;
+    for (const auto& [timeline_name, count] : counts) {
+        if (!first) {
+            message += ", ";
+        }
+        first = false;
+        message += timeline_name + " (" + std::to_string(count) + ")";
+    }
+    append_import_diagnostic(
+        context,
+        SpineImportDiagnosticSeverity::Unsupported,
+        std::string(kind) + "_timelines_skipped",
+        std::move(path),
+        std::move(message));
 }
 
 std::optional<LoadError> append_additive_vector_timeline(
@@ -3542,6 +3603,7 @@ std::optional<LoadError> append_additive_vector_timeline(
         keyframes.push_back(make_object_value(std::move(output_keyframe)));
     }
 
+    prepend_setup_vector_key(&keyframes, base_x, base_y);
     *output_out = make_array_value(std::move(keyframes));
     return std::nullopt;
 }
@@ -3692,6 +3754,7 @@ std::optional<LoadError> append_scale_timeline(
         keyframes.push_back(make_object_value(std::move(output_keyframe)));
     }
 
+    prepend_setup_vector_key(&keyframes, base_x, base_y);
     *output_out = make_array_value(std::move(keyframes));
     return std::nullopt;
 }
@@ -3863,6 +3926,7 @@ std::optional<LoadError> parse_animations(
             }
 
             Value::Object output_bones;
+            TimelineCounts skipped_timelines;
             for (const auto& [bone_name, tracks_value] : bones_value->as_object()) {
                 const std::string bone_path = animation_path + ".bones." + bone_name;
                 if (const auto error = json::require_type(
@@ -3884,6 +3948,10 @@ std::optional<LoadError> parse_animations(
 
                 Value::Object output_tracks;
                 const BoneData& bone = context.bones[*bone_index];
+                count_other_timelines(
+                    tracks_value,
+                    {"rotate", "translate", "scale", "shear"},
+                    &skipped_timelines);
 
                 if (const Value* rotate_value = find_optional_member(tracks_value, "rotate")) {
                     if (const auto error = json::require_type(
@@ -3994,6 +4062,10 @@ std::optional<LoadError> parse_animations(
                         }
                         keyframes.push_back(make_object_value(std::move(output_keyframe)));
                     }
+                    prepend_setup_key(
+                        &keyframes,
+                        {{"angle", make_number_value(0.0)},
+                         {"curve", make_string_value("stepped")}});
                     output_tracks.emplace("rotate", make_array_value(std::move(keyframes)));
                 }
 
@@ -4049,6 +4121,8 @@ std::optional<LoadError> parse_animations(
                     output_bones.emplace(bone_name, make_object_value(std::move(output_tracks)));
                 }
             }
+            report_skipped_timelines(
+                context, "bone", animation_path + ".bones", skipped_timelines);
             if (!output_bones.empty()) {
                 output_animation.emplace("bones", make_object_value(std::move(output_bones)));
             }
@@ -4064,6 +4138,7 @@ std::optional<LoadError> parse_animations(
             }
 
             Value::Object output_slots;
+            TimelineCounts skipped_timelines;
             for (const auto& [slot_name, tracks_value] : slots_value->as_object()) {
                 const std::string slot_path = animation_path + ".slots." + slot_name;
                 if (const auto error = json::require_type(
@@ -4074,14 +4149,20 @@ std::optional<LoadError> parse_animations(
                     return error;
                 }
 
-                if (!find_slot_index(context.slots, slot_name).has_value()) {
+                const auto slot_index = find_slot_index(context.slots, slot_name);
+                if (!slot_index.has_value()) {
                     return validation_error(
                         document,
                         tracks_value.location(),
                         slot_path,
                         "animation references unknown slot '" + slot_name + "'");
                 }
+                const SpineSlotInfo& slot = context.slots[*slot_index];
 
+                count_other_timelines(
+                    tracks_value,
+                    {"attachment", "color", "twoColor"},
+                    &skipped_timelines);
                 if (find_optional_member(tracks_value, "twoColor") != nullptr) {
                     append_import_diagnostic(
                         context,
@@ -4155,6 +4236,12 @@ std::optional<LoadError> parse_animations(
                         }
                         keyframes.push_back(make_object_value(std::move(output_keyframe)));
                     }
+                    prepend_setup_key(
+                        &keyframes,
+                        {{"attachment",
+                          slot.setup_attachment.empty()
+                              ? make_null_value()
+                              : make_string_value(slot.setup_attachment)}});
                     output_tracks.emplace("attachment", make_array_value(std::move(keyframes)));
                 }
 
@@ -4245,6 +4332,13 @@ std::optional<LoadError> parse_animations(
                         }
                         keyframes.push_back(make_object_value(std::move(output_keyframe)));
                     }
+                    prepend_setup_key(
+                        &keyframes,
+                        {{"r", make_number_value(slot.setup_color.r)},
+                         {"g", make_number_value(slot.setup_color.g)},
+                         {"b", make_number_value(slot.setup_color.b)},
+                         {"a", make_number_value(slot.setup_color.a)},
+                         {"curve", make_string_value("stepped")}});
                     output_tracks.emplace("color", make_array_value(std::move(keyframes)));
                 }
 
@@ -4252,6 +4346,8 @@ std::optional<LoadError> parse_animations(
                     output_slots.emplace(slot_name, make_object_value(std::move(output_tracks)));
                 }
             }
+            report_skipped_timelines(
+                context, "slot", animation_path + ".slots", skipped_timelines);
             if (!output_slots.empty()) {
                 output_animation.emplace("slots", make_object_value(std::move(output_slots)));
             }
@@ -4457,18 +4553,14 @@ std::optional<LoadError> parse_animations(
                     return error;
                 }
 
-                Value::Array slot_names;
-                slot_names.reserve(draw_order.size());
-                for (const std::string& slot_name : draw_order) {
-                    slot_names.push_back(make_string_value(slot_name));
-                }
-
                 Value::Object output_keyframe;
                 output_keyframe.emplace("time", make_number_value(time));
-                output_keyframe.emplace("slots", make_array_value(std::move(slot_names)));
+                output_keyframe.emplace("slots", make_name_array_value(draw_order));
                 keyframes.push_back(make_object_value(std::move(output_keyframe)));
             }
 
+            prepend_setup_key(
+                &keyframes, {{"slots", make_name_array_value(context.setup_draw_order)}});
             if (!keyframes.empty()) {
                 output_animation.emplace("drawOrder", make_array_value(std::move(keyframes)));
             }
@@ -4480,6 +4572,13 @@ std::optional<LoadError> parse_animations(
                 animation_value.location(),
                 animation_path + ".deform",
                 "deform timelines are not supported by the Marrow importer");
+        }
+        if (const Value* attachments_value = find_optional_member(animation_value, "attachments")) {
+            TimelineCounts skipped_timelines;
+            // Skin, slot and attachment come above the timelines.
+            count_timelines(*attachments_value, 3U, &skipped_timelines);
+            report_skipped_timelines(
+                context, "attachment", animation_path + ".attachments", skipped_timelines);
         }
         std::vector<std::string_view> skipped_constraint_timeline_types;
         if (find_optional_member(animation_value, "ik") != nullptr) {
@@ -4906,8 +5005,16 @@ std::optional<LoadError> parse_region_property(
                 field_path,
                 "rotate must be a number or boolean");
         }
+        if (std::fmod(*parsed, 90.0) != 0.0) {
+            return validation_error(
+                atlas_document,
+                line.location,
+                field_path,
+                "rotate must be a multiple of 90 degrees");
+        }
 
-        region_out->rotate_degrees = *parsed;
+        const double degrees = std::fmod(*parsed, 360.0);
+        region_out->rotate_degrees = degrees < 0.0 ? degrees + 360.0 : degrees;
         return std::nullopt;
     }
 

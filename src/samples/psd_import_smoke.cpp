@@ -9,6 +9,7 @@
 #include <iostream>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -348,17 +349,17 @@ bool validate_initial_import(
     const auto [arm_min, arm_max] = command_bounds(*arm_draw);
     const auto [shadow_min, shadow_max] = command_bounds(*shadow_draw);
     if (!expect_near(body_min.x, 16.0, kRenderBoundsEpsilon, "body min x") ||
-        !expect_near(body_min.y, 12.0, kRenderBoundsEpsilon, "body min y") ||
+        !expect_near(body_min.y, 28.0, kRenderBoundsEpsilon, "body min y") ||
         !expect_near(body_max.x, 36.0, kRenderBoundsEpsilon, "body max x") ||
-        !expect_near(body_max.y, 36.0, kRenderBoundsEpsilon, "body max y") ||
+        !expect_near(body_max.y, 52.0, kRenderBoundsEpsilon, "body max y") ||
         !expect_near(arm_min.x, 4.0, kRenderBoundsEpsilon, "arm_l min x") ||
-        !expect_near(arm_min.y, 20.0, kRenderBoundsEpsilon, "arm_l min y") ||
+        !expect_near(arm_min.y, 36.0, kRenderBoundsEpsilon, "arm_l min y") ||
         !expect_near(arm_max.x, 16.0, kRenderBoundsEpsilon, "arm_l max x") ||
-        !expect_near(arm_max.y, 28.0, kRenderBoundsEpsilon, "arm_l max y") ||
+        !expect_near(arm_max.y, 44.0, kRenderBoundsEpsilon, "arm_l max y") ||
         !expect_near(shadow_min.x, 18.0, kRenderBoundsEpsilon, "shadow min x") ||
-        !expect_near(shadow_min.y, 40.0, kRenderBoundsEpsilon, "shadow min y") ||
+        !expect_near(shadow_min.y, 16.0, kRenderBoundsEpsilon, "shadow min y") ||
         !expect_near(shadow_max.x, 32.0, kRenderBoundsEpsilon, "shadow max x") ||
-        !expect_near(shadow_max.y, 48.0, kRenderBoundsEpsilon, "shadow max y")) {
+        !expect_near(shadow_max.y, 24.0, kRenderBoundsEpsilon, "shadow max y")) {
         return false;
     }
 
@@ -411,9 +412,9 @@ bool validate_reimport(
     }
     const auto [body_min, body_max] = command_bounds(*body_draw);
     if (!expect_near(body_min.x, 20.0, kRenderBoundsEpsilon, "reimported body min x") ||
-        !expect_near(body_min.y, 14.0, kRenderBoundsEpsilon, "reimported body min y") ||
+        !expect_near(body_min.y, 26.0, kRenderBoundsEpsilon, "reimported body min y") ||
         !expect_near(body_max.x, 40.0, kRenderBoundsEpsilon, "reimported body max x") ||
-        !expect_near(body_max.y, 38.0, kRenderBoundsEpsilon, "reimported body max y")) {
+        !expect_near(body_max.y, 50.0, kRenderBoundsEpsilon, "reimported body max y")) {
         return false;
     }
 
@@ -437,12 +438,14 @@ bool validate_reimport(
 //
 // The obvious risk is that a writer built by reading the parser encodes the
 // parser's own assumptions and proves nothing. Q0 is the mitigation, and it is a
-// gate rather than a hope -- see `validate_q0_synthesiser_gate`.
+// gate rather than a hope -- see `validate_mar188_q0`. O1 checks the record order in
+// the bytes, without the importer.
 // ---------------------------------------------------------------------------
 
 namespace mar188 {
 
-/** @brief One layer to synthesise. Groups are implied by `group_path`. */
+/** @brief One layer to synthesise. Groups are implied by `group_path`. A list of them
+ *  starts with the layer on top. */
 struct SynthLayer {
     std::vector<std::string> group_path;
     std::string name;
@@ -453,6 +456,7 @@ struct SynthLayer {
     std::uint8_t red{0};
     std::uint8_t green{0};
     std::uint8_t blue{0};
+    bool hidden{false};
 };
 
 void push_u16(std::vector<std::uint8_t>* out, std::uint16_t value) {
@@ -506,7 +510,8 @@ void push_layer_record(
     int bottom,
     std::uint16_t channel_count,
     std::uint32_t channel_data_length,
-    std::uint32_t section_type) {
+    std::uint32_t section_type,
+    bool hidden) {
     push_i32(out, top);
     push_i32(out, left);
     push_i32(out, bottom);
@@ -526,7 +531,7 @@ void push_layer_record(
     push_signature(out, "norm");
     out->push_back(255U);  // opacity
     out->push_back(0U);    // clipping
-    out->push_back(0U);    // flags: bit 1 clear means VISIBLE
+    out->push_back(hidden ? 2U : 0U);  // flags: bit 1 set means hidden
     out->push_back(0U);    // filler
 
     std::vector<std::uint8_t> extra;
@@ -546,30 +551,28 @@ void push_layer_record(
 /**
  * @brief Writes an 8BPS v1, RGB, 8-bit, raw-compression PSD.
  *
- * Group ORDER is the load-bearing part: each group's `lsct` 1 header is emitted
- * BEFORE its children and its `lsct` 3 divider AFTER them, which is the order the
- * importer's `active_groups` stack accepts and the order both checked-in fixtures
- * use. Whether a Photoshop-authored file is ordered the same way is NOT settled
- * here and cannot be -- there is no Photoshop-authored PSD in this repository.
+ * The records are in the order in which Photoshop stores them: the bottom layer
+ * first, and a group as its divider (`lsct` 3), its contents and its header (`lsct` 1,
+ * which carries the name). `inverse_group_order` swaps header and divider, an order the
+ * importer refuses.
  *
- * `inverse_group_order` emits the mirror image -- the `lsct` 3 divider where the
- * folder record goes and the `lsct` 1 folder record where the divider goes -- so
- * MAR-191's O1 can measure what the IMPORTER does with the other order. It still
- * says nothing about what Photoshop emits.
+ * `hidden_groups` names the groups whose own eye is off. The layers below them keep
+ * theirs, as in a real file.
  */
 bool write_synthetic_psd(
     const std::filesystem::path& path,
     int canvas_width,
     int canvas_height,
     const std::vector<SynthLayer>& layers,
-    bool inverse_group_order = false) {
-    std::vector<std::uint8_t> records;
-    std::vector<std::uint8_t> pixels;
-    std::uint16_t record_count = 0U;
+    bool inverse_group_order = false,
+    const std::set<std::string>& hidden_groups = {}) {
+    // Both lists start with the top of the Layers panel and are written from their end.
+    std::vector<std::vector<std::uint8_t>> records;
+    std::vector<std::vector<std::uint8_t>> pixels;
 
     const auto emit_marker = [&](const std::string& name, std::uint32_t section_type) {
-        push_layer_record(&records, name, 0, 0, 0, 0, 0U, 0U, section_type);
-        ++record_count;
+        push_layer_record(&records.emplace_back(), name, 0, 0, 0, 0, 0U, 0U, section_type,
+                          section_type == 1U && hidden_groups.count(name) != 0U);
     };
 
     std::vector<std::string> open_groups;
@@ -605,15 +608,15 @@ bool write_synthetic_psd(
         // pixel. The declared length must match exactly or the parser refuses.
         const std::uint32_t channel_data_length =
             static_cast<std::uint32_t>(2U + pixel_count);
-        push_layer_record(&records, layer.name, layer.left, layer.top,
+        push_layer_record(&records.emplace_back(), layer.name, layer.left, layer.top,
                           layer.left + layer.width, layer.top + layer.height, 4U,
-                          channel_data_length, 0U);
-        ++record_count;
+                          channel_data_length, 0U, layer.hidden);
 
+        std::vector<std::uint8_t>& layer_pixels = pixels.emplace_back();
         const std::uint8_t components[4] = {layer.red, layer.green, layer.blue, 255U};
         for (const std::uint8_t component : components) {
-            push_u16(&pixels, 0U);  // raw
-            pixels.insert(pixels.end(), pixel_count, component);
+            push_u16(&layer_pixels, 0U);  // raw
+            layer_pixels.insert(layer_pixels.end(), pixel_count, component);
         }
     }
     while (!open_groups.empty()) {
@@ -626,9 +629,12 @@ bool write_synthetic_psd(
     }
 
     std::vector<std::uint8_t> layer_info;
-    push_u16(&layer_info, record_count);
-    layer_info.insert(layer_info.end(), records.begin(), records.end());
-    layer_info.insert(layer_info.end(), pixels.begin(), pixels.end());
+    push_u16(&layer_info, static_cast<std::uint16_t>(records.size()));
+    for (const auto* blocks : {&records, &pixels}) {
+        for (auto block = blocks->rbegin(); block != blocks->rend(); ++block) {
+            layer_info.insert(layer_info.end(), block->begin(), block->end());
+        }
+    }
 
     std::vector<std::uint8_t> bytes;
     push_signature(&bytes, "8BPS");
@@ -6070,37 +6076,72 @@ bool validate_mar190_reimport_review(const std::filesystem::path& scratch) {
 }
 } // namespace
 
+/** @brief The names of the layer records, in file order, read without the importer. */
+std::vector<std::string> record_names(const std::filesystem::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    const std::string bytes(
+        (std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    const auto number = [&](std::size_t offset, std::size_t size) {
+        std::size_t value = 0U;
+        for (std::size_t index = 0U; index < size; ++index) {
+            value = (value << 8U) | static_cast<std::uint8_t>(bytes.at(offset + index));
+        }
+        return value;
+    };
+    std::size_t offset = 26U;
+    offset += 4U + number(offset, 4U);  // colour mode data
+    offset += 4U + number(offset, 4U);  // image resources
+    offset += 8U;                       // lengths of the section and of the layer info
+    const std::size_t count = number(offset, 2U);
+    offset += 2U;
+    std::vector<std::string> names;
+    for (std::size_t index = 0U; index < count; ++index) {
+        offset += 16U;                                // rectangle
+        offset += 2U + number(offset, 2U) * 6U;       // channels
+        offset += 12U;                                // blend mode, opacity, flags
+        const std::size_t next = offset + 4U + number(offset, 4U);
+        offset += 4U;
+        offset += 4U + number(offset, 4U);            // mask
+        offset += 4U + number(offset, 4U);            // blending ranges
+        const std::size_t length = number(offset, 1U);
+        std::string name = bytes.substr(offset + 1U, length);
+        const std::string extra = bytes.substr(offset, next - offset);
+        if (const std::size_t section = extra.find("lsct"); section != std::string::npos) {
+            name += " lsct " + std::to_string(number(offset + section + 8U, 4U));
+        }
+        names.push_back(std::move(name));
+        offset = next;
+    }
+    return names;
+}
+
 /**
- * @brief O1 -- what the IMPORTER does with the inverse group-record order.
- *
- * MAR-188 recorded that Photoshop's real layer-record order is unverifiable in
- * this repository, and MAR-189 and MAR-190 carried the row forward unchanged.
- * That half stays open and stays class G: no Photoshop-authored PSD exists here
- * and none can be produced. **This case measures the other half**, which is
- * measurable and was never measured: given a group written in the inverse order,
- * what does `import_psd_to_runtime_bundle` do?
- *
- * The answer is a refusal, and O1 pins its exact text. `psd_import.cpp:732-737`
- * returns it when a `GroupEnd` record arrives with `active_groups` empty.
- *
- * **This says nothing about what Photoshop emits.** It says what the importer
- * would do if Photoshop emitted the other order, which is the part a reader of
- * the limitation row actually needs.
- *
- * The control arm is load-bearing: without it, a synthesiser that emitted
- * nothing parseable would satisfy the refusal clause for entirely the wrong
- * reason, and O1 would be a gate that passes on a broken generator.
+ * @brief O1 -- the record order: Photoshop's is read, the inverse one is refused.
  */
-bool validate_mar191_group_order(const std::filesystem::path& scratch) {
+bool validate_mar191_group_order(
+    const std::filesystem::path& fixture_psd,
+    const std::filesystem::path& scratch) {
     std::error_code directory_error;
     std::filesystem::remove_all(scratch, directory_error);
     std::filesystem::create_directories(scratch, directory_error);
 
-    // -- Control arm: the SAME layers in the accepted order still import. ------
+    // -- The files themselves: the writer cannot follow the parser into a wrong order. -
+    const std::vector<std::string> photoshop_order{
+        "</Layer group> lsct 3", "body", "arm_l", "torso lsct 1", "shadow"};
+    if (!mar188::expect_rows("O1 (records of the fixture)", record_names(fixture_psd),
+                             photoshop_order)) {
+        return false;
+    }
+
+    // -- Photoshop's order imports, with the group. ----------------------------
     const std::filesystem::path accepted_psd = scratch / "accepted.psd";
     if (!mar188::write_synthetic_psd(accepted_psd, 64, 64, mar188::fixture_tree())) {
         std::cerr << "O1 (control): the synthesiser could not write "
                   << accepted_psd.generic_string() << ".\n";
+        return false;
+    }
+    if (!mar188::expect_rows("O1 (records of the synthesised file)",
+                             record_names(accepted_psd), photoshop_order)) {
         return false;
     }
     marrow::editor::PsdImportResult accepted;
@@ -6155,7 +6196,8 @@ bool validate_mar191_group_order(const std::filesystem::path& scratch) {
     // The exact text, not a substring of a paraphrase: a message clause that
     // matched loosely would keep passing after the parser started refusing for a
     // different reason.
-    const std::string expected = "PSD folder end marker appeared without an open folder.";
+    const std::string expected =
+        "PSD group header appeared before its layers; Photoshop stores it after them.";
     if (inverted.error->message != expected) {
         std::cerr << "O1: refused, but not for the reason claimed.\n"
                   << "  expected: " << expected << '\n'
@@ -6163,14 +6205,190 @@ bool validate_mar191_group_order(const std::filesystem::path& scratch) {
         return false;
     }
 
-    std::cout << "MAR-191 O1: the importer REFUSES a group written in the inverse "
-                 "record order (`lsct` 3 divider first, then the children, then the "
-                 "`lsct` 1 folder record) with \""
-              << expected
-              << "\", while the same three layers in the accepted order import with "
-                 "two of them grouped under 'torso'. This measures the IMPORTER; what "
-                 "Photoshop actually emits is still unverifiable here and stays open.\n";
+    std::cout << "MAR-191 O1: a group in Photoshop's record order (`lsct` 3 divider, "
+                 "contents, `lsct` 1 header) imports with its two layers under 'torso'; "
+                 "the inverse order is refused with \""
+              << expected << "\".\n";
     return true;
+}
+
+/** @brief Makes a folder the working directory until the end of the scope. */
+class WorkingDirectory {
+public:
+    explicit WorkingDirectory(const std::filesystem::path& directory)
+        : previous_(std::filesystem::current_path()) {
+        std::filesystem::current_path(directory);
+    }
+    ~WorkingDirectory() {
+        std::error_code error;
+        std::filesystem::current_path(previous_, error);
+    }
+    WorkingDirectory(const WorkingDirectory&) = delete;
+    WorkingDirectory& operator=(const WorkingDirectory&) = delete;
+
+private:
+    std::filesystem::path previous_;
+};
+
+/** @brief Relative paths start at the working directory, for an import and for a plan. */
+bool validate_relative_paths(const std::filesystem::path& scratch) {
+    std::error_code directory_error;
+    std::filesystem::remove_all(scratch, directory_error);
+    std::filesystem::create_directories(scratch, directory_error);
+
+    // A path that climbs with `..` ends at the root however often it is applied, so it
+    // would hide a path that is applied twice.
+    const WorkingDirectory inside(scratch);
+    const std::filesystem::path root = std::filesystem::current_path();
+    marrow::editor::PsdImportResult imported;
+    if (!expect(mar188::write_synthetic_psd("in.psd", 64, 64, mar188::fixture_tree()),
+                "Relative paths: the synthesiser could not write the file") ||
+        !mar188::import_synthetic("in.psd", "bundle", "Relative paths", &imported)) {
+        return false;
+    }
+    if (!expect(imported.skeleton_path == root / "bundle/out.mskl" &&
+                    imported.atlas_path == root / "bundle/out.matl" &&
+                    imported.texture_path == root / "bundle/out.png" &&
+                    imported.extracted_layers_directory == root / "bundle/out_layers",
+                "Relative paths: the import does not name the files it was asked for") ||
+        !expect(marrow::runtime::load_skeleton_data(imported.skeleton_path) &&
+                    marrow::runtime::AtlasLoader::load(imported.atlas_path) &&
+                    std::filesystem::exists(imported.texture_path),
+                "Relative paths: the imported rig does not load")) {
+        return false;
+    }
+
+    marrow::editor::PsdReimportPlanOptions options;
+    options.psd_path = "in.psd";
+    options.staging_root = "staging";
+    const marrow::editor::PsdReimportPlan plan = marrow::editor::plan_psd_reimport(
+        mar188::project_with_provenance("plan.marrow", std::nullopt), options);
+    if (!plan) {
+        std::cerr << "Relative paths: " << plan.error->format() << '\n';
+        return false;
+    }
+    return mar188::expect_staged_under_root(plan, "Relative paths") &&
+        expect(plan.staging_root == root / "staging" &&
+                   std::filesystem::exists(plan.staged_skeleton_path) &&
+                   std::filesystem::exists(plan.staged_texture_path) &&
+                   plan.added_count == 3U,
+               "Relative paths: the plan is not staged where it was asked to be");
+}
+
+/** @brief Of two overlapping layers the upper one is drawn last. */
+bool validate_layer_overlap(const std::filesystem::path& scratch) {
+    std::error_code directory_error;
+    std::filesystem::remove_all(scratch, directory_error);
+    std::filesystem::create_directories(scratch, directory_error);
+
+    const std::filesystem::path psd = scratch / "overlap.psd";
+    const std::vector<mar188::SynthLayer> layers{
+        {{}, "upper", 8, 8, 16, 16, 200U, 10U, 20U},
+        {{}, "lower", 4, 4, 16, 16, 10U, 200U, 30U},
+    };
+    marrow::editor::PsdImportResult imported;
+    if (!expect(mar188::write_synthetic_psd(psd, 32, 32, layers),
+                "Overlap: the synthesiser could not write the file") ||
+        !mar188::import_synthetic(psd, scratch / "out", "Overlap", &imported)) {
+        return false;
+    }
+    const auto skeleton = marrow::runtime::load_skeleton_data(imported.skeleton_path);
+    const auto atlas = marrow::runtime::AtlasLoader::load(imported.atlas_path);
+    if (!expect(skeleton && atlas, "Overlap: the imported rig does not load")) {
+        return false;
+    }
+    std::vector<std::string> slots;
+    for (const auto& slot : skeleton.skeleton_data->slots()) {
+        slots.push_back(slot.name);
+    }
+    if (!mar188::expect_rows("Overlap (slots, first drawn first)", slots, {"lower", "upper"})) {
+        return false;
+    }
+
+    marrow::runtime::Skeleton preview(skeleton.skeleton_data);
+    preview.set_to_setup_pose();
+    preview.update_world_transforms();
+    const auto scene = marrow::renderer::prepare_setup_pose_scene(preview, *atlas.atlas_data);
+    if (!expect(scene.scene.has_value(), scene.error_message)) {
+        return false;
+    }
+    // Pixel (12, 12) of the 32 pixel high canvas is part of both layers.
+    std::string on_top;
+    for (const char* name : {"lower", "upper"}) {
+        const auto draw = find_region_draw_command(*scene.scene, name);
+        if (!expect(draw.has_value(), "Overlap: a layer is not drawn")) {
+            return false;
+        }
+        const auto [low, high] = command_bounds(*draw);
+        if (!expect(low.x < 12.0 && 12.0 < high.x && low.y < 20.0 && 20.0 < high.y,
+                    "Overlap: a layer is not where the canvas has it")) {
+            return false;
+        }
+    }
+    for (const auto& command : scene.scene->draw_commands) {
+        if (const auto* region =
+                std::get_if<marrow::renderer::RegionAttachmentDrawCommand>(&command)) {
+            on_top = region->slot_name;
+        }
+    }
+    if (!expect(on_top == "upper", "Overlap: the lower layer covers the upper one")) {
+        return false;
+    }
+
+    std::vector<std::uint8_t> pixels;
+    for (int index = 0; index < 16 * 16; ++index) {
+        pixels.insert(pixels.end(), {200U, 10U, 20U, 255U});
+    }
+    const std::filesystem::path expected = scratch / "upper.png";
+    if (const auto error = marrow::editor::detail::write_rgba_png(expected, 16, 16, pixels)) {
+        std::cerr << "Overlap: " << *error << '\n';
+        return false;
+    }
+    const auto upper = std::find_if(
+        imported.layers.begin(), imported.layers.end(),
+        [](const marrow::editor::PsdImportedLayer& layer) { return layer.name == "upper"; });
+    const auto contents = [](const std::filesystem::path& path) {
+        std::ifstream stream(path, std::ios::binary);
+        return std::string(
+            (std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    };
+    return expect(
+        upper != imported.layers.end() &&
+            contents(upper->extracted_image_path) == contents(expected),
+        "Overlap: the upper layer does not have its own colour");
+}
+
+/** @brief Nothing in a hidden group is imported, whatever the eyes below it say. */
+bool validate_hidden_groups(const std::filesystem::path& scratch) {
+    std::error_code directory_error;
+    std::filesystem::remove_all(scratch, directory_error);
+    std::filesystem::create_directories(scratch, directory_error);
+
+    const std::filesystem::path psd = scratch / "hidden.psd";
+    const std::vector<mar188::SynthLayer> layers{
+        {{"off"}, "in_hidden", 0, 0, 4, 4, 1U, 2U, 3U},
+        {{"off", "child"}, "in_child_of_hidden", 0, 0, 4, 4, 1U, 2U, 3U},
+        {{"on", "dark"}, "in_hidden_child", 0, 0, 4, 4, 1U, 2U, 3U},
+        {{"on"}, "shown", 8, 8, 4, 4, 1U, 2U, 3U},
+        {{"on"}, "hidden_itself", 0, 0, 4, 4, 1U, 2U, 3U, true},
+        {{}, "ground", 16, 16, 4, 4, 1U, 2U, 3U},
+    };
+    marrow::editor::PsdImportResult imported;
+    if (!expect(mar188::write_synthetic_psd(psd, 32, 32, layers, false, {"off", "dark"}),
+                "Hidden groups: the synthesiser could not write the file") ||
+        !mar188::import_synthetic(psd, scratch / "out", "Hidden groups", &imported)) {
+        return false;
+    }
+    std::vector<std::string> names;
+    for (const marrow::editor::PsdImportedLayer& layer : imported.layers) {
+        names.push_back(layer.name);
+    }
+    // The hidden layers do not count for the place of the group around them.
+    return mar188::expect_rows("Hidden groups (layers)", names, {"shown", "ground"}) &&
+        mar188::expect_rows("Hidden groups (bones)", mar188::bone_report(imported), {
+            "bone=root parent=<none> x=0 y=0",
+            "bone=on parent=root x=8 y=24",
+        });
 }
 
 int main(int argc, char** argv) {
@@ -6224,7 +6442,28 @@ int main(int argc, char** argv) {
         // it leans entirely on the synthesiser, so it is only meaningful once the
         // synthesiser has been shown to reproduce the checked-in fixture.
         ScratchRoot root(scratch_root("mar191_group_order"));
-        if (!validate_mar191_group_order(root.path())) {
+        if (!validate_mar191_group_order(options.initial_psd, root.path())) {
+            root.keep();
+            return 1;
+        }
+    }
+    {
+        ScratchRoot root(scratch_root("psd_layer_overlap"));
+        if (!validate_layer_overlap(root.path())) {
+            root.keep();
+            return 1;
+        }
+    }
+    {
+        ScratchRoot root(scratch_root("psd_hidden_groups"));
+        if (!validate_hidden_groups(root.path())) {
+            root.keep();
+            return 1;
+        }
+    }
+    {
+        ScratchRoot root(scratch_root("psd_relative_paths"));
+        if (!validate_relative_paths(root.path())) {
             root.keep();
             return 1;
         }

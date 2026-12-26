@@ -76,6 +76,7 @@ python3 -m json.tool assets/fixtures/parameter_expression_lipsync.mskl > /dev/nu
   - `default` keeps the original setup-pose `body` and `arm_l` region attachments so renderer validation stays stable.
   - `default` also adds a `spawn_anchor` point attachment and `hurtbox` bounding-box attachment on dedicated `arm_l` slots so runtime validation can prove non-rendered attachment kinds without changing atlas requirements.
   - `mesh_base` holds the canonical `body_mesh` geometry that linked skins inherit from, including explicit per-vertex bone influences for the weighted-mesh parser.
+  - `body_mesh` lists its corners as bottom left, bottom right, top right, top left, so its `uvs` are `[0, 1, 1, 1, 1, 0, 0, 0]`. Every quad mesh in the fixtures is written this way.
   - `warrior` and `mage` swap the `body` slot through linked meshes without duplicating the parent mesh arrays, and both opt into parent-mesh deform inheritance through the linked-mesh `deform` flag.
   - `mage_arm` is a partial skin used to validate runtime skin composition on top of another skin.
 - Root-level `events` now mirrors the Events section:
@@ -163,6 +164,7 @@ python3 -m json.tool assets/fixtures/parameter_expression_lipsync.mskl > /dev/nu
   - atlas dimensions
   - named regions that match both the setup-pose attachments, the alternate skin attachments, and the sequence frames referenced by `spark_fx`
 - Region names `body`, `arm_l`, `warrior_body`, `mage_body`, `mage_arm_l`, and `spark_fx_0` through `spark_fx_3` are the canonical bridge between the fixture skeleton and fixture atlas metadata.
+- `arm_l` and `mage_arm_l` have `origin_y` 24 of 96: the bone sits 24 pixels below the top of the art, so the arm reaches from local y 24 down to -72. All other regions have their origin in the centre.
 
 ### `spine_import_sample.atlas` and imported `.matl` pages
 
@@ -179,6 +181,7 @@ python3 -m json.tool assets/fixtures/parameter_expression_lipsync.mskl > /dev/nu
   - `psd_import_sample.psd` contains three visible paint layers: `body`, `arm_l`, and `shadow`.
   - The `body` and `arm_l` layers live inside a `torso` folder so the importer can emit a parent `torso` bone hint above the generated slots.
   - `shadow` stays at the root of the PSD stack so the smoke test covers both grouped and ungrouped layers.
+  - Both files store their records as Photoshop does, the bottom layer first and a group as divider, contents, header: `</Layer group>` (`lsct` 3), `body`, `arm_l`, `torso` (`lsct` 1), `shadow`. The imported slots are `body`, `arm_l`, `shadow`, from back to front. The evidence for this order is in [PSD record order](../agent-notes/psd-record-order.md).
 - `marrow_psd_import_smoke` imports the first PSD into a temporary `.mskl` + `.matl` bundle, validates slot creation and renderer placement, injects a small authored `idle` animation, then re-imports `psd_import_sample_reimport.psd` over the same skeleton.
 - The re-import fixture only moves the `body` layer from `(16, 12)` to `(20, 14)`, which keeps names stable while proving the importer updates attachment placement and preserves the pre-existing animation payload.
 

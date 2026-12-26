@@ -120,6 +120,11 @@ Common fields:
 - `shearX`
 - `shearY`
 - `inherit`
+- `length`
+
+`length` is optional: a finite number, 0 or more. It gives the bone's tip, which IK and
+physics constraints use. With a `length` above 0 the tip is the point (`length`, 0) in the
+bone's own axes. Without one, or with 0, it is the setup position of the farthest child.
 
 ### `slots[]`
 
@@ -131,6 +136,8 @@ Common fields:
 - `blend`
 - `color`
 - `dark`
+
+`attachment` is required; the empty string `""` leaves the slot empty.
 
 ### `skins`
 
@@ -165,6 +172,25 @@ Common attachment fields:
 - `start`
 - `fps`
 - `mode`
+
+Which attachment a slot shows in the setup pose:
+
+- The `default` skin is always active. The setup attachment is shown only if an active
+  skin holds an attachment for that slot: one of the same name, or, when that skin has
+  none, its only attachment for the slot, which then replaces the art. When several active
+  skins match, the last one wins.
+- A slot whose setup attachment is empty stays empty, whatever the skins hold, until an
+  attachment key fills it.
+- A setup attachment that only an inactive skin or only another slot holds is not shown. An
+  attachment key may still name one of an inactive skin.
+- A setup attachment that no skin holds in any slot, as in a rig without skins, draws the
+  atlas region of that name, unless an active skin replaces it as above.
+
+`uvs` holds one `u`, `v` pair per vertex, from 0 to 1, measured from the top left corner of
+the upright region image with `v` pointing down. World y points up, so a vertex at the top
+of the art has the smaller `v`: a quad that lists its corners as bottom left, bottom right,
+top right, top left has the `uvs` `[0, 1, 1, 1, 1, 0, 0, 0]`. The `rotate` of the region is
+applied when drawing and is never part of the `uvs`.
 
 ### `animations`
 
@@ -245,6 +271,17 @@ Optional root arrays:
 - `physics`
 
 These arrays mirror the runtime structs in `include/marrow/runtime/skeleton.hpp` and are exported directly from editor project edits.
+
+Constraints of one kind are evaluated in array order, the kinds in a fixed order: `path`,
+`transform`, `ik`, `physics`.
+
+A transform constraint moves the rotation, translation, scale and shear of a bone from its
+own pose towards the goal by one mix each, `rotateMix`, `translateMix`, `scaleMix` and
+`shearMix`: `pose + (goal - pose) * mix`. The goal is the world position of the `source` bone
+and its local rotation, scale and shear, each plus the constraint's `offset`; a rotation
+takes the shorter way. A mix may be any finite number: 0 has no effect, 1 reaches the goal,
+-1 goes the same distance the other way. The mixes of `ik`, `path` and `physics` constraints
+stay within 0 to 1.
 
 ### Parameter/deformer runtime sections
 
@@ -595,17 +632,39 @@ Required fields:
 - `y`
 - `width`
 - `height`
+
+Optional fields, 0 when absent:
+
 - `origin_x`
 - `origin_y`
-
-Optional fields:
-
 - `rotate`
 
 `rotate` accepts either:
 
-- a number of degrees, or
+- a number of degrees that is a multiple of 90, counted modulo 360 (`-90` is `270`); any
+  other number is a load error, or
 - a boolean, where `true` maps to `90` and `false` maps to `0`
+
+Page and image coordinates start at the top left with y pointing down; world y points up.
+
+- `x`, `y` is the top left corner of the region's rectangle on the page.
+- `width`, `height` is the size of the **upright** image.
+- `origin_x`, `origin_y` is the pixel of the upright image, counted from its top left
+  corner, that sits on the slot's bone. The image spans local x from `-origin_x` to
+  `width - origin_x` and local y from `origin_y` at its top to `origin_y - height` at its
+  bottom.
+- `rotate` is the angle by which the upright image was turned **counter-clockwise** before
+  it was stored. With 90 and 270 the rectangle on the page is `height` wide and `width`
+  high.
+
+A point `u`, `v` of the upright image (0 to 1, from the top left) lies on the page at:
+
+| `rotate` | page x | page y |
+| --- | --- | --- |
+| 0 | `x + u * width` | `y + v * height` |
+| 90 | `x + v * height` | `y + (1 - u) * width` |
+| 180 | `x + (1 - u) * width` | `y + (1 - v) * height` |
+| 270 | `x + (1 - v) * height` | `y + u * width` |
 
 ## `.mbin`
 
@@ -1216,6 +1275,10 @@ Each sprite entry currently uses:
 - `image`
 - `origin_x`
 - `origin_y`
+
+`origin_x`, `origin_y` is a pixel of the source image, counted from its top left corner, and
+defaults to its centre. With `trim` the packer subtracts the removed left and top border
+before it writes the region's `origin_x`, `origin_y`, so trimming does not move the art.
 
 ## Reference fixtures
 

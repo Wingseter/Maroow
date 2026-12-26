@@ -62,6 +62,8 @@ struct BoneData {
     std::optional<std::size_t> parent_index;
     BoneTransform setup_pose;
     BoneInherit inherit{BoneInherit::Normal};
+    /// Distance from the origin to the tip on the x axis, or 0 when the farthest child is the tip.
+    float length{0.0F};
 };
 
 struct IkConstraintData {
@@ -355,10 +357,12 @@ struct AnimationData {
      * @brief Removes single-key timelines that always resolve to setup or identity values.
      * @param bones Immutable bone setup data for identity comparisons.
      * @param slots Immutable slot setup data for identity comparisons.
+     * @param skins Skins that decide whether a slot shows its setup attachment.
      */
     void prune_constant_timelines(
         const std::vector<BoneData>& bones,
-        const std::vector<SlotData>& slots);
+        const std::vector<SlotData>& slots,
+        const std::vector<SkinData>& skins);
 
     /**
      * @brief Finds the rotate timeline targeting one bone.
@@ -1446,7 +1450,13 @@ public:
     /// @return Mutable draw-order list.
     std::vector<std::size_t>& draw_order();
     /**
-     * @brief Activates one skin by name.
+     * @brief Activates one skin by name, beside the default skin, and resets the slots to the
+     *        setup pose.
+     *
+     * A slot shows its setup attachment when an active skin holds one of that name for it, or
+     * else the only attachment that an active skin holds for it. A slot whose setup attachment
+     * is empty, or is held only by skins that are not active, stays empty until an attachment
+     * key fills it. A key may also name an attachment of a skin that is not active.
      * @param skin_name Skin name to activate.
      * @return `true` when the skin exists and activation succeeded.
      */
@@ -1669,6 +1679,8 @@ private:
     std::vector<std::size_t> solved_applied_parent_world_revisions_;
     std::vector<std::uint64_t> constraint_dirty_bone_words_;
     std::vector<std::uint64_t> constraint_dirty_subtree_words_;
+    std::vector<std::uint64_t> constraint_moved_subtree_words_;
+    std::vector<std::vector<BoneTransform>> path_constraint_output_local_poses_;
     std::vector<ConstraintInputRevisionState> ik_constraint_revision_states_;
     std::vector<ConstraintInputRevisionState> transform_constraint_revision_states_;
     std::vector<AttachmentVertex> path_world_control_points_;

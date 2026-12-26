@@ -58,7 +58,7 @@
           "weighted_mesh": {
             "type": "mesh",
             "path": "weighted_region",
-            "uvs": [0, 0, 1, 0, 1, 1, 0, 1],
+            "uvs": [0, 1, 1, 1, 1, 0, 0, 0],
             "triangles": [0, 1, 2, 2, 3, 0],
             "vertices": [
               2,
@@ -102,7 +102,7 @@
           "plain_mesh": {
             "type": "mesh",
             "path": "plain_region",
-            "uvs": [0, 0, 1, 0, 1, 1, 0, 1],
+            "uvs": [0, 1, 1, 1, 1, 0, 0, 0],
             "triangles": [0, 1, 2, 2, 3, 0],
             "vertices": [-16, -12, 16, -12, 16, 12, -16, 12]
           }

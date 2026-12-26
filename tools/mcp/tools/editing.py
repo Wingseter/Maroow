@@ -2,6 +2,10 @@ import mcp.types as types
 
 _NOT_NEGATIVE = {"type": "number", "minimum": 0}
 _FROM_0_TO_1 = {"type": "number", "minimum": 0, "maximum": 1}
+_TRANSFORM_MIX = {
+    "type": "number",
+    "description": "0 has no effect, 1 reaches the source; not limited to that range.",
+}
 _VERTEX_INDEX = {"type": "integer", "minimum": 0}
 _SNAP = {
     "type": "boolean",
@@ -1006,10 +1010,10 @@ def get_tools() -> list[types.Tool]:
                     "source": {"type": "string"},
                     "bone_names": {"type": "array", "items": {"type": "string"}},
                     "bones": {"type": "array", "items": {"type": "string"}},
-                    "rotate_mix": _FROM_0_TO_1,
-                    "translate_mix": _FROM_0_TO_1,
-                    "scale_mix": _FROM_0_TO_1,
-                    "shear_mix": _FROM_0_TO_1,
+                    "rotate_mix": _TRANSFORM_MIX,
+                    "translate_mix": _TRANSFORM_MIX,
+                    "scale_mix": _TRANSFORM_MIX,
+                    "shear_mix": _TRANSFORM_MIX,
                     "offset": {
                         "type": "object",
                         "properties": {

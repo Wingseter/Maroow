@@ -119,11 +119,9 @@ far the keys can go.
   `frame` is given.
 - It works on macOS only so far. `render_unavailable` means that the process gets no
   GPU, as in some sandboxes.
-- Art that is upside down or shows a wrong part of the atlas is a fault of the renderer,
-  in the editor too: leave the rig as it is. A part that is drawn although the rig hides
-  it, such as closed eyelids, goes away with a `set_attachment_keyframe` at `time=0` with
-  `attachment=null`. See L-E17 to L-E19 in
-  [known limitations](../agent-notes/known-limitations.md).
+- A Spine rig converted before 2026-12-25 has to be converted again, and a PSD bundle
+  imported before then has to be imported again as a new one; until then its art is drawn
+  wrongly.
 
 ## Imports
 
