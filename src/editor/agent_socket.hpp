@@ -29,8 +29,8 @@ struct AgentCommandResponse {
 /**
  * @brief How long a command waits for `drain_commands` before it is withdrawn.
  *
- * Shorter than the 30 s of `request_timeout` in tools/mcp/marrow_client.py: a client that gave
- * up would not learn whether its command still runs, and might send it again.
+ * docs/root1/agent-control.md tells clients to wait 30 s: one that gave up earlier would not
+ * learn whether its command still runs, and might send it again.
  */
 inline constexpr std::chrono::milliseconds kWithdrawCommandAfter{25'000};
 

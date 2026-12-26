@@ -1,60 +1,101 @@
-# Maroow Agent Control (MCP) Documentation
+# Maroow Agent Control
 
 ## Overview
 
-Maroow Agent Control allows AI agents to interact with the Maroow 2D animation editor via the Model Context Protocol (MCP). This enables automated rigging, animation, and project management using natural language.
+AI agents and other programs read, edit and draw a Maroow project with the operations
+listed below. There are three ways to them:
 
-There are two MCP servers. `marrow mcp` needs no Python and no running editor; it is described in
-[cli.md](cli.md#as-an-mcp-server). This page is about the older one in `tools/mcp`, which drives a
-running editor over its socket, and about that socket.
+| Way | For | Needs |
+| --- | --- | --- |
+| The command `marrow` | An agent with a shell, or a script | Nothing. See [cli.md](cli.md) |
+| The MCP server `marrow mcp` | An agent in an application that speaks the Model Context Protocol, such as Claude Code | An entry in the application's [configuration](#configuration) |
+| [The socket](#the-socket) of a running editor | A program that controls the editor itself: the project that is open there, its undo history, and imports that the person approves | An editor started with `--agent-port` |
+
+The MCP server runs the command for every call, so what is said of `marrow` here and in
+[cli.md](cli.md) holds for its tools as well.
+
+## Configuration
+
+`marrow mcp` needs no package, no port and no running editor. In Claude Code:
+
+```sh
+claude mcp add --transport stdio marrow -- /path/to/Maroow/build/marrow mcp /path/to/hero/player_idle.marrow
+```
+
+In the configuration file of another client, such as Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "marrow": {
+      "command": "/path/to/Maroow/build/marrow",
+      "args": ["mcp", "/path/to/hero/player_idle.marrow"]
+    }
+  }
+}
+```
+
+Leave the project out to name one as `project` in every call. The four tools are described
+in [cli.md](cli.md#as-an-mcp-server).
+
+Nobody approves an edit in Marrow, so decide in the client what the agent may do unasked.
+In Claude Code the tools are `mcp__marrow__marrow_help`, `mcp__marrow__marrow_read`,
+`mcp__marrow__marrow_edit` and `mcp__marrow__marrow_render`. To allow the first two always
+and to be asked for `marrow_edit` is a sensible start.
+
+## What Changed for Users of the Python Server
+
+`marrow mcp` replaces the Python server that was in `tools/mcp/`.
+
+| Before | Now |
+| --- | --- |
+| `server.py`, run in a virtual environment with the `mcp` package | `build/marrow mcp [<project.marrow>]`, nothing to install |
+| The editor runs with `--agent-port`; `MARROW_AGENT_PORT` and `MARROW_AGENT_TOKEN` name the port and the token | No editor, no port, no token. When an editor has the project open, edits appear there at once as undo steps |
+| Works on whatever the editor has open | Works on the project named by `project`, or at the start of the server |
+| 69 tools named like the operations | 4 tools. The operation is the value of `op`, its arguments are `args`, and `marrow_help` lists them |
+| An edit stays in the editor until somebody saves | An edit saves the project by itself and keeps a backup in `.marrow-backups/`. When an editor holds unsaved work of the person, the edit waits there with it: `editor.unsaved` is `true`, and the person saves |
+| `save` and `export_runtime` wait for approval in the Agent panel | They write at once, inside the project's directory. Only `save` waits for the person when the editor holds unsaved work |
+| `"dry_run": true` among the arguments, for some operations | `dry_run` of `marrow_edit`, for every edit |
+| `undo` and `redo` of the editor's history | `undo` takes back the last edit that `marrow` made. No `redo`: send the edit again |
+| `agent.pause`, `agent.resume`, `agent.terminate`, `agent.permissions.describe` | Not there. The switch is the person's, and `editor.describe` tells whether agents are blocked |
+| `import.psd_layers` waits for approval in the Agent panel | Only its dry run works. Without one it answers `review_required`, and nothing waits for anybody. Applying it takes the socket |
+| One call at a time | Calls run side by side; edits of one project still take turns |
+| The resource `marrow://scene` and the prompt `create-idle-loop` | Gone. `marrow_read` with `scene.describe` returns the scene |
+| Results as indented JSON; an error looks like a result | The one line of JSON that the command printed; `isError` is `true` when it failed |
 
 ## Security & Safety
 
-- **Local Only**: The agent socket binds to `127.0.0.1` only.
-- **Optional Handshake Token**: Launch the editor with `--agent-port <port> --agent-token <secret>`.
-  When a token is set, the client's first line must be exactly that token; the
-  server replies with an `authenticated` ack before accepting commands.
-- **Undoable Actions**: Every mutation performed by an agent is pushed to the editor's undo stack.
-- **Reviewed File Writes**: Agent `save`, `export_runtime`, and import/pack calls create
-  editor review requests instead of writing files immediately.
-- **Path Whitelisting**: File-write review requests are limited to the project directory,
-  the resolved export directory, and temporary paths under `/tmp`.
-- **The `marrow` Command Writes Directly**: It runs the same operations and asks nobody.
-  It writes only inside the project's directory and keeps backups. While the project is
-  open in an editor, its edits go into that editor as undo steps, and it saves them only
-  when the person has no unsaved changes. See [cli.md](cli.md#with-the-editor-open).
+- **The `marrow` Command Writes Directly**, and so do the MCP tools, which are that
+  command: they run the same operations and ask nobody. An operation writes only inside the
+  project's directory, and `marrow` keeps backups of the project; the pictures of `render`
+  go where `out` says. While the project is open in an editor, the edits go into that
+  editor as undo steps, and `marrow` saves them only when the person has no unsaved
+  changes. See [cli.md](cli.md#with-the-editor-open).
+- **Undoable Actions**: Every edit that reaches an open editor, from the socket or from
+  `marrow`, is a step of the editor's undo history.
 - **The Person's Switch**: **Block agents** in the Agent panel refuses every edit, from
   the socket and from `marrow`, until the person allows them again. Reading still works.
 
-## Implemented Scope
+These hold for the socket only:
 
-The dispatcher and the MCP facade expose the same operations, listed below by
-category. `operations.list` is the protocol source of truth for their category,
-mutation, review, and dry-run metadata, and `marrow help <operation>` prints the
-arguments of one.
+- **Local Only**: It binds to `127.0.0.1` only.
+- **Optional Handshake Token**: Launch the editor with `--agent-port <port> --agent-token <secret>`.
+  When a token is set, the client's first line must be exactly that token; the
+  server replies with an `authenticated` ack before accepting commands.
+- **Reviewed File Writes**: `save`, `export_runtime`, and import/pack calls create editor
+  review requests instead of writing files immediately.
+- **Path Whitelisting**: File-write review requests are limited to the project directory,
+  the resolved export directory, and temporary paths under `/tmp`.
 
-`save`, `export_runtime`, `import.*` and `atlas.pack` return a review payload and
-require approval from the editor Agent panel before files are written. Of the
-import and pack operations, approval executes only `import.psd_layers`; the others
-validate and queue local targets, and the files come from the command-line tools
-such as `spine_to_marrow`.
+## Operations
+
+`op` takes these names, on the socket and in the MCP tools, and `marrow` takes them as its
+first argument. `marrow help <operation>` prints the arguments of one, and so does
+`marrow_help`. `operations.list` is the source of truth for the category, mutation, review
+and dry-run metadata.
 
 There is no separate `move_bone` op - bone motion is expressed as
 `set_transform` keyframes, matching the editor's data model.
-
-## When the Editor Is Busy
-
-Commands of the socket, reading ones too, wait while the person drags something, uses a
-field, a button or a drop-down, or answers a dialog. After 25 seconds the editor withdraws
-the command and answers with the error code `editor_busy`. Nothing was done then, and the
-command can be sent again.
-
-The editor serves one client at a time; another one is not read before the first
-disconnects. A client keeps its connection open until it has the answer. When it closes it
-earlier, or only its sending side, the command does not run, unless the editor has begun
-with it, and the answer is `connection_closed`.
-
-## MCP Tools
 
 ### Inspection
 - `operations.list`: Lists the operations with their metadata.
@@ -177,9 +218,19 @@ with it, and the answer is `connection_closed`.
 - `parameter.set`: Sets a parameter's preview value; the project does not change.
 - `deformer.create`, `keyform.capture`, `expression.create`, `lip_sync.map`: Author
   deformers, their keyforms, expressions and lip-sync mappings.
-- `undo` / `redo`: Navigates the edit history.
+- `undo` / `redo`: Navigates the edit history. With `marrow`, `undo` takes back the last
+  edit that `marrow` made, and there is no `redo`; see
+  [cli.md](cli.md#taking-an-edit-back).
 
 ### Management
+
+`marrow` runs `save` and `export_runtime` at once and does not have `agent.*`; for imports
+see [cli.md](cli.md#imports). On the socket, `save`, `export_runtime`, `import.*` and
+`atlas.pack` return a review payload and require approval from the editor Agent panel
+before files are written. Of the import and pack operations, approval executes only
+`import.psd_layers`; the others validate and queue local targets, and the files come from
+the command-line tools such as `spine_to_marrow`.
+
 - `save`: Queues a reviewed `.marrow` project save request.
 - `export_runtime`: Queues a reviewed `.mskl` / `.matl` / optional `.mbin` export request.
 - `import.spine_json`: Validates or queues a reviewed Spine JSON import target.
@@ -188,7 +239,11 @@ with it, and the answer is `connection_closed`.
 - `atlas.pack`: Validates or queues a reviewed atlas pack target.
 - `agent.pause` / `agent.resume` / `agent.terminate`: Controls mutating operation intake.
 
-## Protocol Examples
+## Examples
+
+These show a request as the socket takes it. With `marrow` and with the MCP tools, the
+operation and its arguments are the same, except that `dry_run` is no argument there: it is
+the option `--dry-run`, or the argument `dry_run` of `marrow_edit` beside `args`.
 
 Animation catalog mutations are written to the ordered project animation edit
 log. Every catalog operation supports `dry_run`; a dry run validates against a
@@ -196,6 +251,16 @@ copy and does not modify the project or undo history.
 
 ```json
 {"op":"animation.duplicate","args":{"source":"idle","name":"idle_variant","dry_run":true}}
+```
+
+The same with `marrow`, and as the arguments of the tool `marrow_edit`:
+
+```sh
+marrow animation.duplicate hero/player_idle.marrow source=idle name=idle_variant --dry-run
+```
+
+```json
+{"op":"animation.duplicate","args":{"source":"idle","name":"idle_variant"},"dry_run":true}
 ```
 
 `timeline.retime_keyframes` applies one atomic delta to all selectors. A delta that
@@ -230,37 +295,70 @@ distinguishes events that share the same time.
 }
 ```
 
-## Configuration
+## The Socket
 
-Add the following to your Claude Desktop configuration:
+An editor started with `--agent-port <port>` listens on `127.0.0.1`, and so does one whose
+Agent panel was told to start the socket. Client and editor send lines of JSON. They look
+like JSON-RPC, with `op` and `args` in place of `method` and `params`:
+
+1. If the editor has a token, the client first sends the token as a line of its own. The
+   answer is `{"jsonrpc":"2.0","result":{"ok":true,"message":"authenticated"},"id":"auth"}`.
+   After a wrong token the editor answers with an `error` and closes the connection.
+2. Then every request is one line, and so is its answer:
 
 ```json
-{
-  "mcpServers": {
-    "marrow": {
-      "command": "python3",
-      "args": ["/path/to/Maroow/tools/mcp/server.py"]
-    }
-  }
-}
+{"jsonrpc":"2.0","id":"5f0c…","op":"timeline.keys","args":{"animation":"idle"}}
+{"id":"5f0c…","jsonrpc":"2.0","result":{"ok":true,"op":"timeline.keys","scene_delta":{…},…}}
 ```
+
+- `id` is text, and no other request of any client has the same one.
+- `result` has the members described in [cli.md](cli.md#results), but neither `saved` nor
+  `editor`. `ok` is `false` when the operation was refused.
+- Send one request at a time.
+- `dry_run` is an argument here, of the operations whose `dry_run_supported` is `true` in
+  `operations.list`.
+- When the connection breaks before the answer has come, the edit may have been done all
+  the same. Read the project before you send it again.
+- After a line that is not JSON the editor answers with an `error` and closes the
+  connection.
+
+### When the Editor Is Busy
+
+Commands of the socket, reading ones too, wait while the person drags something, uses a
+field, a button or a drop-down, or answers a dialog. After 25 seconds the editor withdraws
+the command and answers with the error code `editor_busy`. Nothing was done then, and the
+command can be sent again. Wait for an answer for longer than that, such as 30 seconds.
+
+The editor serves one client at a time; another one is not read before the first
+disconnects. A client keeps its connection open until it has the answer. When it closes it
+earlier, or only its sending side, the command does not run, unless the editor has begun
+with it, and the answer is `connection_closed`.
 
 ## Developer Guide
 
-The system uses a **Single Shared Core** architecture. The `AgentCommandDispatcher` in C++ processes JSON commands, which are sent via a TCP socket from the Python MCP server.
+`AgentCommandDispatcher` (`src/editor/agent_dispatch.cpp`) runs every operation, for the
+socket as for `marrow`. `marrow mcp` (`src/cli/mcp.cpp`) knows none of them: it starts
+`marrow` for every call and returns what that printed.
+
+A new operation needs
+
+1. a row in `kOperationSpecs` (`src/editor/agent_dispatch.cpp`), with its handler in one of
+   the `agent_handlers_*.cpp`,
+2. a row in `kOperationDocs` (`src/editor/agent_operation_schemas.cpp`) with its description
+   and the JSON Schema of its arguments,
+3. a row in `kExpectedOperations` (`src/samples/agent_dispatch_smoke.cpp`), and
+4. a line in the list above.
+
+`marrow help`, the check of the arguments and the MCP tools read the first two. The test
+`marrow.agent_dispatch_smoke` fails when one of the first three is missing, and
+`marrow.registry_claims` when a document still names the old number of operations.
 
 ## Validation
 
-```bash
-cmake --build build --target marrow_agent_dispatch_smoke
-./build/marrow_agent_dispatch_smoke
-python3 -m py_compile tools/mcp/server.py tools/mcp/test_client.py tools/mcp/tools/editing.py tools/mcp/tools/inspection.py
+```sh
+cmake --build build
+ctest --test-dir build -R 'marrow\.(cli|mcp|agent_dispatch_smoke|agent_socket_transport)' --output-on-failure
 ```
 
-For socket/MCP end-to-end validation, launch the editor with an agent port and
-then run the MCP smoke client:
-
-```bash
-./build/marrow_editor_shell --agent-port 9876
-python3 tools/mcp/test_client.py
-```
+[tools/mcp/README.md](../../tools/mcp/README.md) tells how to check `marrow mcp` with the
+client of the official MCP SDK.

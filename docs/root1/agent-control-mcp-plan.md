@@ -1,5 +1,9 @@
 # Maroow AI Agent Control (MCP) 도입 계획
 
+> **기록 문서.** 이 계획으로 만든 Python MCP 서버는 2026-12-26에 `marrow mcp`로 대체되어
+> 삭제됐다. 아래에 나오는 에디터 소켓은 그대로 있다. 지금의 구조와 설정 방법은
+> [agent-control.md](agent-control.md)에 있다.
+
 ## Context
 
 Maroow는 Spine/Live2D 류의 2D 스켈레탈 애니메이션 에디터(C++17, ImGui/GLFW/OpenGL)다. 기능 구현은

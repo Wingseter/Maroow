@@ -159,16 +159,16 @@ loaders already enforce and exactly the condition that makes the runtime's
 `X(t) = alpha` inverse well posed; the primitive independently rejects any
 out-of-range or non-finite value atomically, testing finiteness before range so
 NaN cannot slip through. Finite y overshoot is preserved. The same mutation is
-exposed to the Agent registry and the Python MCP facade as
-`timeline.set_interpolation`, calling the identical primitive, which is what
-makes their behaviour structurally rather than coincidentally the same.
+exposed to agents as `timeline.set_interpolation`, calling the identical
+primitive, which is what makes its behaviour structurally rather than
+coincidentally the same.
 
 MAR-170 adds six fixed curve presets on top of that primitive without adding an
 operation. Linear, Stepped, Ease `[0.25, 0.1, 0.25, 1]`, Ease-In
 `[0.42, 0, 1, 1]`, Ease-Out `[0, 0, 0.58, 1]`, and Ease-In-Out
 `[0.42, 0, 0.58, 1]` are source constants declared once in
-`include/marrow/editor/authoring.hpp`, and the GUI, the Agent, and the MCP
-facade all reach them through the same `set_keyframe_interpolation()` call, so
+`include/marrow/editor/authoring.hpp`, and the GUI and the agents reach them
+through the same `set_keyframe_interpolation()` call, so
 `timeline.set_interpolation` simply gained four string tokens. Applying a preset
 writes every compatible key in the current timeline selection as one previewed
 transaction and one undo entry; the GUI skips easing-free lanes and reports the

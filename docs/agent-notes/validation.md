@@ -263,15 +263,7 @@ editor settings.
   - Reads, edits, saves and `undo` of the command in an open editor, and what the person sees of them: `python3 tools/tests/test_marrow_live.py build/marrow build/marrow_live_host`; also registered as CTest `marrow.live`. `marrow_live_host` is the editor without its window and is built with the tests. One class or test runs when its name follows, such as `LiveCommandTests`.
   - What the editor does when git or another program changes the project file: `python3 tools/tests/test_editor_disk_changes.py build/marrow build/marrow_live_host`; also registered as CTest `marrow.editor_disk_changes`. Its test with `git checkout` needs `git`.
   - Agents, other programs and the agent socket while the person uses a field, a button or a drop-down of the editor, whose panels ImGui draws here without a window: `python3 tools/tests/test_editor_text_fields.py build/marrow build/marrow_live_host`; also registered as CTest `marrow.editor_text_fields`.
-- AI Agent Control (MCP) launch:
-  1. Start Maroow with agent port: `./build/marrow_editor_shell --agent-port 9876`
-  2. Start MCP server: `source tools/mcp/venv/bin/activate && python3 tools/mcp/server.py`
-  3. Test end-to-end: `source tools/mcp/venv/bin/activate && python3 tools/mcp/test_client.py`
-- MCP schema syntax validation: `tools/mcp/venv/bin/python -m py_compile tools/mcp/server.py tools/mcp/test_client.py tools/mcp/tools/editing.py tools/mcp/tools/inspection.py`
 - Agent registry validation (69 operations, including parameter, animation-duration, timeline-interpolation, timeline-curve-mode, timeline-loop-boundary, timeline key-time scaling, mesh weight rebind, deterministic automatic weight generation, and constraint rename/delete authoring): `./build/marrow_agent_dispatch_smoke`
-- Parameter Agent/MCP E2E: start `./build/marrow_editor_shell --project assets/fixtures/parameter_face_basic.marrow --agent-port 9876`, then run `tools/mcp/venv/bin/python tools/mcp/test_client.py --parameter-only`
-- MCP transport safety: `python3 -W error::ResourceWarning tools/mcp/test_transport.py -v` (Python 3.9+, standard library only); also registered as CTest `marrow.mcp_transport`.
-- MCP stdio integration: `tools/mcp/venv/bin/python -W error::ResourceWarning tools/mcp/test_stdio.py -v`. Transport/timeout contracts are in `tools/mcp/README.md`; Phase 1 execution evidence is in `docs/superpowers/plans/2026-09-12-mcp-transport-safety.md`.
 
 ## Runtime, binary format and C API
 

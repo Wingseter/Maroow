@@ -16448,7 +16448,7 @@ bool validate_mar186_project_diagnostics(
     // G0 is EXPECTED TO PASS ON ITS FIRST RUN. It is a witness, not a driver:
     // its job is to prove `player_idle.marrow` is issue-free, which is what
     // keeps every shipped `error_count`/`warning_count` assertion in
-    // `agent_dispatch_smoke.cpp` and `test_client.py` unedited. Its
+    // `agent_dispatch_smoke.cpp` unedited. Its
     // falsifiability comes from named inversions (a `const_cast` that seeks the
     // preview; an inverted stale-skin test), never from a first-run failure.
     {

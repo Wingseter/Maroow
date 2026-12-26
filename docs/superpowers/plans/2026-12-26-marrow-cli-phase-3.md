@@ -511,5 +511,4 @@ converter after it, or make it by hand in the new file.
   and 15 checks, 1.30.0: 14, one skipped), and in Claude Code 2.1.358 with Haiku 5.5: help, list,
   a dry run, a rename to a Korean name, four pictures of 640 pixels (about 600 kB) and an undo,
   each right at the first try. The server code compiles for Windows and Linux and ran on neither.
-- M3: done in a copy and reviewed, 37 of 37 tests. Not in the project: the deletion of the Python
-  server waits for the owner.
+- M3: done, 37 tests. `tools/mcp/` holds the check with the SDK, its `requirements.txt` and a README.

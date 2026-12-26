@@ -6,7 +6,7 @@
 
 **Architecture:** Keep the current runtime-first Maroow model intact: `.marrow` remains the editor source format, `.mskl`/`.mbin`/`.matl` remain runtime delivery formats, and editor automation routes through shared command/dispatcher paths. New feature tracks must be vertical, testable slices rather than parallel roadmaps that bypass `docs/root1/discription.md` and the checked-in PRD.
 
-**Tech Stack:** C++17, CMake, Dear ImGui, sokol/OpenGL/Metal renderer paths, Maroow runtime formats, Python MCP bridge, existing smoke/benchmark targets.
+**Tech Stack:** C++17, CMake, Dear ImGui, sokol/OpenGL/Metal renderer paths, Maroow runtime formats, the `marrow` command and its MCP server, existing smoke/benchmark targets.
 
 ---
 
@@ -64,7 +64,7 @@ cmake --build build
 Agent-control work should also validate:
 
 ```bash
-source tools/mcp/venv/bin/activate && python3 tools/mcp/test_client.py
+ctest --test-dir build -R 'marrow\.(cli|mcp|agent_dispatch_smoke|agent_socket_transport)' --output-on-failure
 ```
 
 Renderer/export work should also validate:

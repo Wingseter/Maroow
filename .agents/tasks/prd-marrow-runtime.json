@@ -3260,7 +3260,7 @@
         "./build/marrow_preference_tests",
         "./build/marrow_agent_socket_tests",
         "./build/marrow_agent_dispatch_smoke",
-        "tools/mcp/venv/bin/python tools/mcp/test_client.py"
+        "python3 tools/tests/test_marrow_mcp.py build/marrow"
       ],
       "dependsOn": [
         "MAR-205"

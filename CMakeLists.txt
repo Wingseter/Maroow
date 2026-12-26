@@ -1470,8 +1470,8 @@ if(BUILD_TESTING)
         LABELS "editor;agent;smoke;noninteractive"
     )
 
-    # Exercise the Python side of the same agent boundary without the MCP SDK
-    # or a live editor. A missing interpreter must not silently skip this gate.
+    # The tests in tools/tests need Python and nothing but its standard library. A missing
+    # interpreter must not silently skip them.
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 
     add_executable(marrow_project_subsystem_tests
@@ -1505,16 +1505,6 @@ if(BUILD_TESTING)
     set_tests_properties(marrow.shell_frame_boundary PROPERTIES
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         LABELS "editor;shell;guardrail;unit;noninteractive"
-        TIMEOUT 30
-    )
-    add_test(
-        NAME marrow.mcp_transport
-        COMMAND ${Python3_EXECUTABLE} -W error::ResourceWarning
-                ${PROJECT_SOURCE_DIR}/tools/mcp/test_transport.py -v
-    )
-    set_tests_properties(marrow.mcp_transport PROPERTIES
-        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-        LABELS "editor;agent;socket;unit;noninteractive"
         TIMEOUT 30
     )
 

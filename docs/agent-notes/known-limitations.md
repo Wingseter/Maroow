@@ -57,7 +57,7 @@ work to do should read **E**, not **E ∪ I**.
 | L-A6 | MAR-188's `preserve` is exposed and nothing consumes it | 188 |
 | L-A7 | MAR-187's F1 proves the severity filter and one Fix button on screen; the group headers, the row Selectables' text and the counts line are covered UI-free only | 187 |
 | L-A8 | MAR-185's **scale** materialize arm (`agent_handlers_editing.cpp:2064`) has no case; the byte-identical retime arm at `:997` does | 185 |
-| L-A9 | MCP coverage for MAR-185's two tools is count-only — `test_client.py` asserts set equality and nothing about either schema or `required` set | 185 |
+| L-A9 | MCP coverage for MAR-185's two tools was count-only: the test client of the Python server asserted set equality and nothing about either schema or `required` set. **Closed by `marrow mcp`**: that server is gone, and `marrow` checks every argument against the one schema table that `marrow help` prints (`agent_operation_schemas.cpp`); `marrow.agent_dispatch_smoke` checks the table | 185, closed 2026-12-26 |
 | L-A10 | Only the `Mode` combo is proved on screen; the lane's diamonds, the toolbar buttons and the dopesheet row are covered UI-free only | 185 |
 | L-A11 | `merge_inherit_timeline`'s `replace_existing_times = false` arm has no product caller | 184, 185 |
 | L-A12 | No pixel is asserted for the Inherit dopesheet row; `build_tracks` producing it is not the dopesheet drawing it | 184 |
@@ -176,12 +176,13 @@ work to do should read **E**, not **E ∪ I**.
 
 | L# | Limitation | Recorded by |
 |---|---|---|
-| L-G2 | The MCP client half (`tools/mcp/test_client.py`) is hand-run and not in CTest. It needs the agent socket, not a window: on 2026-12-25 it passed against a small program that opens a project in an `EditorSession`, starts `AgentSocketServer` and calls `drain_commands` in a loop | 185, 189, 191, corrected 2026-12-25 |
+| L-G2 | The MCP client half was run by hand and not in CTest. **Closed by `marrow mcp`**: the Python server and its client are gone, and `marrow.mcp` tests the new one. What stays open of the socket is L-G8 | 185, 189, 191, closed 2026-12-26 |
 | L-G3 | A process without GPU access, as in some sandboxes, cannot create a Metal device: `marrow render` then answers `render_unavailable`, and `marrow_renderer_sample` needs `--skip-render`. This row used to say so of the whole host; measured on 2026-12-25, both draw offscreen here | 191, corrected by `marrow render` |
 | L-G4 | A real cross-device rename needs a second volume; this machine has one | 180, 189 |
 | L-G5 | The interactive frame body and the window host need a real display session; `run_headless_smoke` returns before a window host is created | 182 |
 | L-G6 | How fast an editor answers `marrow` was measured after it had been covered, hidden or minimized for three minutes, not for hours. If macOS then slows its loop to a second or more (App Nap), the editor should tell the system that it is serving (`NSProcessInfo beginActivityWithOptions`, in `macos_app_focus.mm`). Until then the 30 s wait covers it, and only `--lock-wait 0` would report `editor_busy` wrongly | `marrow` with an open editor, 2026-12-25 |
 | L-G7 | The locks and the folder between `marrow` and the editor were built and tested on macOS only. Their code for Windows and Linux was never compiled | `marrow` with an open editor, 2026-12-25 |
+| L-G8 | No test drives the agent socket of the real editor window from end to end. `marrow.agent_socket_transport` and `marrow.editor_text_fields` cover the socket without one | `marrow mcp`, 2026-12-26 |
 | L-G9 | `marrow mcp` was built and tested on macOS only. Its code for Windows was compiled with MinGW, and the one for Linux against glibc and musl, but neither was ever run. On Windows, first try a project path outside ASCII: it depends on how `main` reads its arguments there | `marrow mcp`, 2026-12-26 |
 | L-G10 | `marrow mcp` was tried in one application, Claude Code 2.1.358, run from the command line with Haiku 5.5: it used all four tools correctly at the first try, saw the four pictures of a render (640 pixels, together 600 kB), renamed an animation to a Korean name and took that back. Claude Desktop and others were not tried. How Claude Code counts a picture against `MAX_MCP_OUTPUT_TOKENS` was not measured. If an application refuses the pictures as too large, `kAttachedImageBytes` in `mcp.cpp` is the number to lower | `marrow mcp`, 2026-12-26 |
 
@@ -211,13 +212,13 @@ work to do should read **E**, not **E ∪ I**.
 | L-I20 | `marrow undo` restores the project text and nothing else. An edit that also wrote another file, such as a rig or an atlas, would not be taken back whole; none does today | `marrow` with an open editor, 2026-12-25 |
 | L-I21 | Whoever deletes the lock files in `.marrow-backups/` while `marrow` edits lets a second edit in beside the first. No edit is lost: the later one is refused with `project_changed_on_disk`, as seen with four agents while about 25 lock files a second were deleted. An open editor makes its lock again within about a quarter of a second, and a command in between works on the file as if no editor were open | `marrow` with an open editor, 2026-12-26 |
 | L-I22 | A masked PSD layer keeps its rectangle, so what the mask hides takes room in the atlas: 7 % of the area of the masked layers in the files of psd-tools. In return a changed mask moves no region and no bone | PSD masks, 2026-12-26 |
-| L-I23 | The MCP tools can do what `marrow` can and no more. `redo`, `agent.*` and an `import.psd_layers` that waits for approval need the Python server in `tools/mcp` or the socket | `marrow mcp`, 2026-12-26 |
+| L-I23 | The MCP tools can do what `marrow` can and no more. Gone with the Python server are `redo`, `agent.*`, an `import.psd_layers` that waits for approval, the resource `marrow://scene` and the prompt `create-idle-loop`. The first three are still there on the socket | `marrow mcp`, 2026-12-26 |
 | L-I24 | `marrow mcp` stops its running commands when its input ends or the client cancels a call. A server ended by a signal leaves them, and they finish by themselves. So does a call that a client gives up without telling the server, as the client of SDK 1 does | `marrow mcp`, 2026-12-26 |
 | L-I25 | Marrow follows the curves that were drawn in Spine's editor. Spine's own runtimes play each as ten straight pieces, so in 46 % of the frames of raptor and spineboy, at 60 a second, some bone is more than 0.5 units from where those runtimes show it, and at most 6.6 units | Spine motion, 2026-12-26 |
 
 ## The count, and where it disagrees with its own prediction
 
-**130 rows in 8 classes** — A 16, B 19, C 10, D 5, E 44, F 3, G 8, I 25 — since agents
+**131 rows in 8 classes** — A 16, B 19, C 10, D 5, E 44, F 3, G 9, I 25 — since agents
 reach a project through `marrow mcp`, a PSD keeps its masks and a rig from Spine moves
 as it does there (2026-12-26). That closed L-E29 (masks of a PSD) and L-E22, L-E24,
 L-E25, L-E30 and L-E31 (what a rig from Spine lost of its motion and colors). Before,

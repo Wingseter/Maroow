@@ -99,7 +99,7 @@ void draw_agent_window(ShellState* state) {
 
     // Socket on/off control.
     ImGui::Dummy(ImVec2(0.0f, 8.0f));
-    ImGui::TextColored(t::kFaint, "Socket, for agents that connect through MCP");
+    ImGui::TextColored(t::kFaint, "Socket, for programs that control this editor");
     if (state->agent_server == nullptr) {
         ImGui::TextColored(t::kFaint, "Socket unavailable in this build.");
     } else if (running) {

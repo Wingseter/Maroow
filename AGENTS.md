@@ -21,7 +21,7 @@ constraints: when you find a better design, build it and update the document.
 | `src/editor` | `marrow_editor`, the UI-free library (project, session, authoring, diagnostics, agent dispatch), plus the ImGui app in `shell_*` |
 | `src/cli` | `marrow`, the command that reads, edits and draws a project without a window, and serves all that to MCP clients (`marrow mcp`) |
 | `src/samples`, `src/tests` | CLIs, smoke tests, unit tests |
-| `tools/mcp` | The older MCP server, in Python: it drives a running editor over its socket. Also the check of `marrow mcp` with the MCP SDK, run by hand |
+| `tools/mcp` | The check of `marrow mcp` with the MCP SDK, run by hand |
 | `assets/fixtures` | Sample rigs and projects; `player_idle.marrow` is the main end-to-end one |
 
 Project edits go through `EditorSession` / `EditTransaction`, so the GUI and

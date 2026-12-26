@@ -4,20 +4,20 @@
 
 **Goal:** Maroow 에디터의 AI Agent Control을 현재의 제한된 키프레임/IK 편집 수준에서, 실제 제작 워크플로를 안전하게 자동화할 수 있는 읽기/쓰기/관리/검증 API와 에이전트 UI로 확장한다.
 
-**Architecture:** 모든 agent mutation은 `AgentCommandDispatcher`와 editor undo stack을 통과해야 하며, `.marrow` 저장과 runtime export는 명시적이고 감사 가능한 관리 op로 유지한다. MCP/Python bridge는 transport layer로 두고, 실제 권한/검증/변경 귀속은 C++ editor core와 UI가 공유한다.
+**Architecture:** 모든 agent mutation은 `AgentCommandDispatcher`와 editor undo stack을 통과해야 하며, `.marrow` 저장과 runtime export는 명시적이고 감사 가능한 관리 op로 유지한다. MCP 서버는 transport layer로 두고, 실제 권한/검증/변경 귀속은 C++ editor core와 UI가 공유한다.
 
-**Tech Stack:** C++17 editor core, Dear ImGui agent panel, localhost JSON command socket, Python MCP server under `tools/mcp/`, existing project/export smoke tests.
+**Tech Stack:** C++17 editor core, Dear ImGui agent panel, localhost JSON command socket, the `marrow` command and its MCP server `marrow mcp`, existing project/export smoke tests.
 
 ---
 
 ## 1. 현재 상태와 근거
 
 - `docs/root1/discription.md`는 Maroow를 Spine Pro 대체 오픈소스 2D 스켈레탈 애니메이션 툴체인으로 정의하고, `.marrow`, `.mskl`, `.mbin`, `.matl`, `.png` 파일 흐름을 핵심 런타임 계약으로 둔다.
-- `docs/root1/agent-control.md`는 현재 Agent Control이 MCP 기반이며 `127.0.0.1` 로컬 소켓, 선택적 토큰, undoable action, 명시적 save, 계획된 path whitelist를 전제로 한다고 설명한다.
+- `docs/root1/agent-control.md`는 에이전트가 쓰는 세 가지 길을 설명한다. 창 없이 동작하는 `marrow` 명령, 그 명령을 그대로 제공하는 MCP 서버 `marrow mcp`, 그리고 열린 에디터를 직접 조종하는 `127.0.0.1` 로컬 소켓(선택적 토큰, 승인이 필요한 파일 쓰기, path whitelist)이다. 어느 길이든 편집은 되돌릴 수 있다.
 - 현재 구현된 op는 inspection, transform/draw-order/event/deform/weight/slot timeline edit, IK/path/transform/physics constraint edit, reviewed save/export, export preview/runtime validation/temporary JSON-vs-binary comparison, session pause/resume/terminate, import/pack dry-run 및 review queue 요청까지 포함한다.
 - `import.spine_json`, `import.spine_atlas`, `import.psd_layers`, `atlas.pack` v1은 local path validation, 기본 `dry_run=true`, reviewed target queue 생성을 담당한다. 실제 importer 실행은 기존 CLI/smoke 경로를 유지하며, agent approval card는 안전한 파일쓰기 승인을 추적하는 제어면이다.
 - `src/editor/agent_dispatch.cpp`는 JSON `op`를 받아 `ShellState`와 project edit 모델을 직접 갱신하고, 변경 전후 snapshot을 통해 undo stack에 `"Agent"` 출처로 기록한다.
-- `tools/mcp/server.py`, `tools/mcp/tools/inspection.py`, `tools/mcp/tools/editing.py`는 Python MCP 서버가 C++ dispatcher로 tool call을 전달하는 구조를 가진다.
+- `src/cli/mcp.cpp`는 MCP tool call마다 `marrow` 명령을 하나 실행하고, 그 명령이 같은 C++ dispatcher를 쓴다. 2026-12-26까지 있던 Python MCP 서버를 대체했으며, 아래의 `tools/mcp/tools/`와 MCP test client는 그 서버의 것이다.
 - `docs/design/maroow-editor-visual-renewal-spec.md`는 Agent UI가 현재 없고, 연결/session state, live activity feed, change attribution, pause/resume/terminate, permission visibility, global presence, empty state가 필요하다고 명시한다.
 
 ---
@@ -174,7 +174,7 @@
 ```
 
 ```bash
-source tools/mcp/venv/bin/activate && python3 tools/mcp/test_client.py
+ctest --test-dir build -R 'marrow\.(cli|mcp|agent_dispatch_smoke|agent_socket_transport)' --output-on-failure
 ```
 
 ```bash
@@ -200,7 +200,7 @@ source tools/mcp/venv/bin/activate && python3 tools/mcp/test_client.py
 - `src/editor/agent_dispatch.cpp`의 op schema/응답 형태 안정화.
 - editor history snapshot과 dirty state가 agent mutation에서 일관되게 동작해야 한다.
 - project edit 모델이 deform, weight, draw-order, constraints를 이미 표현할 수 있어야 한다.
-- `tools/mcp/` tool schema와 C++ dispatcher 검증 규칙이 함께 업데이트되어야 한다.
+- `src/editor/agent_operation_schemas.cpp`의 schema와 C++ dispatcher 검증 규칙이 함께 업데이트되어야 한다.
 - Agent UI는 visual renewal의 토큰/도킹 제약을 따라야 하며, 별도 웹 UI가 아니라 Dear ImGui 패널로 구현한다.
 
 **Suggested Priority**

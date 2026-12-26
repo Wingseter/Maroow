@@ -82,7 +82,7 @@ MAR-192~210 qualification은 별도 재개 결정 전까지 open 병렬 보류 b
 | 어니언 스킨 | 프레임/키프레임 모드, 전후 개수, 스텝, 앵커 | `shell_viewport_ui.cpp` |
 | 임포트/익스포트 | PSD→리그 생성, Spine JSON/atlas 임포트, 아틀라스 패킹, `.mskl`/`.mbin`/`.matl` 익스포트 | `psd_import.cpp` 등 |
 | Parameter modeling | raw direct/final preview, 1D shape, 2D warp/rotation, full lattice·pivot gesture, expression/lip-sync, ArtPath runtime/render | `shell_parameters.cpp`, `parameter_project_model.cpp`, `parameter_model.cpp` |
-| 에이전트 표면 | 64개 오퍼레이션(조회 12, 검증 3, 관리 10, 편집 39). Animation CRUD·duration·atomic timeline retime·timeline interpolation·timeline curve mode·timeline loop sync·timeline key time scaling·mesh weight rebind·자동 weight 생성·constraint rename/delete·parameter authoring은 MCP 도구에도 노출 | `agent_dispatch.cpp`, `agent_handlers_editing.cpp`, `agent_handlers_parameters.cpp`, `tools/mcp/tools/editing.py` |
+| 에이전트 표면 | 64개 오퍼레이션(조회 12, 검증 3, 관리 10, 편집 39). Animation CRUD·duration·atomic timeline retime·timeline interpolation·timeline curve mode·timeline loop sync·timeline key time scaling·mesh weight rebind·자동 weight 생성·constraint rename/delete·parameter authoring은 MCP 도구에도 노출 | `agent_dispatch.cpp`, `agent_handlers_editing.cpp`, `agent_handlers_parameters.cpp`, `mcp.cpp` |
 | 종합 회귀 방지 | base-only timeline materialization, typed parameter model, duration save/reload·rollback·auto-grow, undo/redo, JSON↔MBIN, 64-op registry와 Parameter shell을 feature별 headless smoke로 검증 | `editor_project_smoke.cpp`, `parameter_project_smoke.cpp`, `shell_smoke_timeline.cpp`, `shell_smoke_parameters.cpp`, `agent_dispatch_smoke.cpp` |
 
 ### 남아 있는 의도적 제한/부분 구현
@@ -454,12 +454,12 @@ Problems safe-fix 최초 allowlist는 orphan overlay 제거, weight canonical no
 
 에이전트 표면은 MAR-155 duration, MAR-169 `timeline.set_interpolation`, MAR-171 `timeline.set_curve_mode`, MAR-172 `timeline.set_loop_sync`, MAR-173 `timeline.scale_key_times`, MAR-175 `mesh.rebind_weights`, MAR-176 `mesh.generate_weights`와 MAR-178 `constraint.rename`/`constraint.delete`와 MAR-185 `set_inherit_keyframe`/`remove_inherit_keyframe`, 그리고 `bones.describe`/`timeline.keys`/`batch` operation을 포함해 현재 69 ops다. MAR-170은 operation을 추가하지 않고 그 operation의 `interpolation` 인자에 preset token 4개만 더했다. P0의 animation CRUD와 atomic timeline retime에 더해 MAR-128의
 `parameters.list`, `parameter.set`, `deformer.create`, `keyform.capture`, `expression.create`, `lip_sync.map`을
-C++ registry와 Python MCP 도구에 함께 노출했다. Transform/slot/parameter authoring은 GUI와 agent가 base materialization
+operation registry에 노출했다. `marrow`와 `marrow mcp`는 이 registry를 그대로 쓴다. Transform/slot/parameter authoring은 GUI와 agent가 base materialization
 또는 candidate runtime build를 포함한 UI-free mutation을 공유한다. GUI는 의도적으로 더 넓은 parameter/group/shape lifecycle과
 warp lattice·rotation pivot gesture를 제공하며, agent는 계획에 확정된 inspection 1개와 mutation 5개만 제공한다.
 
 P1의 **지속 mutation**인 duration, interpolation/curve mode/loop sync, time scaling, weight bind/auto-weight(MAR-175·MAR-176 완료),
-constraint lifecycle, inherit key, PSD reimport는 C++ operation registry와 Python MCP에 동시에 노출한다. 순수 selection,
+constraint lifecycle, inherit key, PSD reimport는 operation registry에 노출한다. 순수 selection,
 graph 표시, file dialog, transient playback speed는 agent operation 대상이 아니다. GUI와 agent가 함께 제공되는 mutation은
 같은 UI-free domain primitive, dry-run, undo/export-preview 경계를 공유한다.
 
