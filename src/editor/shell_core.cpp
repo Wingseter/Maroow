@@ -1,4 +1,6 @@
 #include "shell_state.hpp"
+#include "agent_dispatch_internal.hpp"
+#include "project_backup.hpp"
 #include "shell_asset_watch.hpp"
 #include "shell_coalesced_edit.hpp"
 #include "shell_selection.hpp"
@@ -579,7 +581,33 @@ bool save_project_file(ShellState* state, bool update_status_message) {
         return false;
     }
 
-    const auto save_result = state->session.save(state->project_path);
+    // Another program may have written the file since the session read it, also between
+    // this look and the replacement.
+    const auto file_text = detail::read_file_bytes(state->project_path);
+    std::error_code error;
+    if (!file_text.has_value() && std::filesystem::exists(state->project_path, error)) {
+        state->error_message = state->project_path.string() +
+            " cannot be read, so it may hold a newer version. Nothing was written.";
+        state->status_message = "Project save failed: the file on disk cannot be read";
+        return false;
+    }
+    const std::optional<std::string> known_text = state->session.project_file_text().empty()
+        ? state->file_text_before_new
+        : state->session.project_file_text();
+    bool changed_on_disk = file_text.has_value() && file_text != known_text &&
+        state->project_path == state->session.project()->source_path;
+    marrow::editor::ProjectSaveResult save_result;
+    if (!changed_on_disk) {
+        save_result = state->session.save(
+            state->project_path, [&](const std::filesystem::path& path) {
+                changed_on_disk = detail::read_file_bytes(path) != file_text;
+                return !changed_on_disk;
+            });
+    }
+    if (changed_on_disk) {
+        ask_about_disk_change(state);
+        return false;
+    }
     if (!save_result) {
         state->error_message = save_result.error->format();
         state->status_message = "Project save failed";
@@ -588,6 +616,18 @@ bool save_project_file(ShellState* state, bool update_status_message) {
 
     state->project_dirty = state->session.dirty();
     state->error_message.clear();
+    // What an agent's waiting `save` of this file asked for has happened.
+    std::vector<AgentReviewRequest>& reviews = state->agent_control.review_queue;
+    const auto saved_path = agent_detail::absolute_normalized(state->project_path);
+    reviews.erase(
+        std::remove_if(
+            reviews.begin(),
+            reviews.end(),
+            [&](const AgentReviewRequest& review) {
+                return review.kind == AgentReviewKind::SaveProject &&
+                    review.target_path == saved_path;
+            }),
+        reviews.end());
     // MAR-183: ONLY the FIRST successful save of a New session records. An
     // ordinary Save is this same function with no arm, and AC2 says it records
     // nothing. Comparing against the path actually written -- rather than

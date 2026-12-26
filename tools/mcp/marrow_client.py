@@ -21,6 +21,7 @@ class MarrowClient:
         port: int = 9876,
         token: str | None = None,
         *,
+        # Longer than the editor keeps a command waiting: kWithdrawCommandAfter in agent_socket.hpp.
         request_timeout: float = 30.0,
     ):
         if not math.isfinite(request_timeout) or request_timeout <= 0:

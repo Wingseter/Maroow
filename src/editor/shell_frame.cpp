@@ -2,7 +2,6 @@
 
 #include "imgui.h"
 #include "shell_agent_panel.hpp"
-#include "shell_asset_watch.hpp"
 #include "shell_coalesced_edit.hpp"
 #include "shell_constraints.hpp"
 #include "shell_file_paths.hpp"
@@ -19,17 +18,9 @@
 
 namespace marrow::editor::shell {
 
-void draw_shell_frame(ShellState& state, double elapsed_seconds) {
+void draw_shell_frame(ShellState& state) {
     sync_shell_from_editor_session_if_revised(&state);
 
-    // Hot-reload detection needs ~4 Hz, not one stat() sweep per frame.
-    // A live gesture defers the poll without losing accumulated time.
-    state.runtime_asset_watch_accumulator_seconds += elapsed_seconds;
-    if (!authoring_gesture_active(state) &&
-        state.runtime_asset_watch_accumulator_seconds >= 0.25) {
-        state.runtime_asset_watch_accumulator_seconds = 0.0;
-        (void)poll_runtime_asset_changes(&state);
-    }
     advance_timeline_playback(&state, ImGui::GetIO().DeltaTime);
     if (current_shell_mode(&state) == ShellMode::Parameter) {
         (void)state.session.advance_parameter_state(ImGui::GetIO().DeltaTime);

@@ -14,10 +14,12 @@ namespace {
 
 constexpr std::string_view kIntroduction = R"(marrow reads and edits a Marrow project without opening a window.
 
-  marrow help [<operation> | run | render]
+  marrow help [<operation> | run | undo | render | editor.describe]
   marrow <operation> <project.marrow> [key=value ...] [--args '<json object>'] [--dry-run] [--lock-wait <seconds>]
   marrow run <project.marrow> <file | -> [--dry-run] [--lock-wait <seconds>]
-  marrow render <project.marrow> [key=value ...]
+  marrow undo <project.marrow> [--dry-run] [--lock-wait <seconds>]
+  marrow render <project.marrow> [key=value ...] [--lock-wait <seconds>]
+  marrow editor.describe <project.marrow> [--lock-wait <seconds>]
 
 Arguments: a value is read as JSON, and as plain text when it is not JSON:
   bone=spine  time=0.25  'slots=["a","b"]'  attachment=null
@@ -26,17 +28,25 @@ Arguments: a value is read as JSON, and as plain text when it is not JSON:
 
 Output: one line of JSON. "ok" says whether it worked, "scene_delta" is the result and
   "error.code" is the reason when it did not work.
-Exit code: 0 done; 1 refused or failed, and the project file is unchanged;
-  2 the command line is wrong and nothing was run.
+Exit code: 0 done; 1 refused or failed, and neither the project file nor the project in
+  the editor was changed (only "editor_closed" cannot tell); 2 the command line is wrong
+  and nothing was run.
 
 Saving: an edit saves the project by itself, and "saved" names the file and a backup of what
-  it held before; "saved":null means that the project already was as requested. With
-  --dry-run it reports what would change and writes nothing. Use --dry-run even where a
-  schema lists a dry_run argument.
-  An edit waits up to 30 seconds for another marrow edit of the same project; --lock-wait
-  changes that.
-  Close the project in the Marrow editor before editing it here: the editor does not reload
-  it and its next save overwrites these edits.
+  it held before; "saved":null means that nothing was written. With --dry-run it reports
+  what would change and writes nothing. Use --dry-run even where a schema lists a dry_run
+  argument.
+Taking back: marrow undo <project> takes back the last marrow edit, and the one before
+  it when called again, as long as nobody else changed the project in between. It may be
+  another agent's: --dry-run shows what would be taken back.
+With the editor open: marrow works on what the editor holds, unsaved changes included,
+  and an edit appears there at once as one undo step. "editor" is then in the result. If
+  "editor.unsaved" is true the edit is in the editor and not in the file: the person
+  saves. The person can change your edits or take them back, and nothing tells you: read
+  the project again before you rely on them. marrow editor.describe <project> tells what
+  the person looks at.
+Waiting: up to 30 seconds for another marrow edit of the same project and for a busy
+  editor; --lock-wait changes that.
 )";
 
 struct CliCommand {
@@ -47,7 +57,7 @@ struct CliCommand {
     std::string_view args_schema_json;
 };
 
-constexpr std::array<CliCommand, 2> kCliCommands{{
+constexpr std::array<CliCommand, 4> kCliCommands{{
     {"run",
      "edit",
      true,
@@ -66,6 +76,13 @@ constexpr std::array<CliCommand, 2> kCliCommands{{
                  "required":["op"]}},
              "label":{"type":"string"}},
           "required":["commands"]}]})json"},
+    {"undo",
+     "edit",
+     true,
+     "Take back the last marrow edit of the project, whoever sent it: \"changes\" lists what was "
+     "taken back, and --dry-run shows it before. Works only while the project is exactly as that "
+     "edit left it, so it never takes back what a person did; up to 20 edits in a row.",
+     R"json({"type":"object","properties":{}})json"},
     {"render",
      "inspection",
      false,
@@ -85,7 +102,21 @@ constexpr std::array<CliCommand, 2> kCliCommands{{
              "description":"Centre x, centre y and side length of the view, in world units."},
          "out":{"type":"string","description":"Directory for the PNGs. Default: a new temporary one."}
          }})json"},
+    {"editor.describe",
+     "inspection",
+     false,
+     "Tell whether an editor has the project open, whether it holds unsaved changes, and what "
+     "the person there looks at: animation, time and selection.",
+     R"json({"type":"object","properties":{}})json"},
 }};
+
+const CliCommand* find_cli_command(std::string_view name) {
+    const auto found = std::find_if(
+        kCliCommands.begin(), kCliCommands.end(), [&](const CliCommand& command) {
+            return command.name == name;
+        });
+    return found == kCliCommands.end() ? nullptr : &*found;
+}
 
 std::string_view first_sentence(std::string_view text) {
     text = text.substr(0U, text.find(". "));
@@ -137,6 +168,19 @@ const editor::AgentOperationDescriptor* find_operation(std::string_view name) no
     return found == end ? nullptr : found;
 }
 
+std::string_view reason_unsupported(std::string_view name) noexcept {
+    if (name == "redo") {
+        return "marrow has no redo: send the edit again.";
+    }
+    if (name == "agent.permissions.describe") {
+        return "editor.describe tells whether the person blocked agents.";
+    }
+    if (name.substr(0U, 6U) == "agent.") {
+        return "The switch for agents is the person's, in the editor's Agent panel.";
+    }
+    return {};
+}
+
 std::string overview_text() {
     std::string text(kIntroduction);
     const editor::AgentOperationDescriptor* operations = editor::agent_operation_descriptors();
@@ -154,7 +198,9 @@ std::string overview_text() {
         text += '\n';
         for (std::size_t index = 0U; index < count; ++index) {
             const editor::AgentOperationDescriptor& operation = operations[index];
-            if (operation.category == category) {
+            if (operation.category == category &&
+                find_cli_command(operation.name) == nullptr &&
+                reason_unsupported(operation.name).empty()) {
                 const editor::AgentOperationDoc* doc =
                     editor::find_agent_operation_doc(operation.name);
                 append_row(
@@ -174,15 +220,13 @@ std::string overview_text() {
 }
 
 std::optional<json::Value> command_help(std::string_view name) {
-    for (const CliCommand& command : kCliCommands) {
-        if (command.name == name) {
-            return help_value(
-                command.name,
-                command.category,
-                command.mutating,
-                command.description,
-                command.args_schema_json);
-        }
+    if (const CliCommand* command = find_cli_command(name); command != nullptr) {
+        return help_value(
+            command->name,
+            command->category,
+            command->mutating,
+            command->description,
+            command->args_schema_json);
     }
     const editor::AgentOperationDescriptor* operation = find_operation(name);
     const editor::AgentOperationDoc* doc = editor::find_agent_operation_doc(name);

@@ -257,6 +257,10 @@ bool timeline_lane_kind_known(std::string_view kind);
 /// @brief An easing and a key time as `timeline.keys` prints them.
 json::Value timeline_interpolation_value(const marrow::runtime::Interpolation& interpolation);
 json::Value timeline_time_value(double time);
+std::string transform_channel_name(TransformTimelineChannel channel);
+std::string timeline_key_kind_name(TimelineKeyKind kind);
+/// @brief A key as the `keys` arguments take it; what `timeline_key_selectors_arg` parses.
+json::Value timeline_key_selector_value(const TimelineKeySelector& selector);
 /// @brief The answer of `timeline.keys` for one runtime animation.
 json::Value timeline_keys_value(
     const marrow::runtime::SkeletonData& skeleton,

@@ -832,8 +832,9 @@ def get_tools() -> list[types.Tool]:
             name="save",
             description=(
                 "Save the project. In a running editor this queues a request that somebody approves "
-                "there. The marrow command saves at once, inside the project's directory only, and "
-                "returns the path and a backup holding what the file held before."
+                "there. The marrow command does so only while the editor holds unsaved changes; "
+                "otherwise it saves at once, inside the project's directory only, and returns the "
+                "path and a backup holding what the file held before."
             ),
             inputSchema={
                 "type": "object",
@@ -869,9 +870,9 @@ def get_tools() -> list[types.Tool]:
         types.Tool(
             name="set_transform",
             description=(
-                "Set a keyframe for a bone's transform at a specific time. rotate takes angle; "
-                "translate, scale and shear take x, y or both. A component left out keeps its "
-                "value: the one of the key at that time or, where there is none, the one the "
+                "Set a keyframe for a bone's transform at a specific time. rotate needs angle; "
+                "translate, scale and shear need x, y or both, and the one left out keeps its "
+                "value: that of the key at that time or, where there is none, the one the "
                 "animation has there. All values are local to the parent bone and replace the "
                 "setup value instead of adding to it, as bones.describe and timeline.keys print "
                 "them. The y axis points up."

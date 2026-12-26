@@ -41,7 +41,7 @@ not related by arithmetic. Count rows directly.
 
 **Class I is a MAR-191 split, and it is the most useful thing in this table.**
 The eight classes this story inherited put "a PSD reimport erases every skin"
-and "`--auto-close` bypasses the prompt by design" in the same bucket. Sixteen
+and "`--auto-close` bypasses the prompt by design" in the same bucket. Twenty
 rows below are a recorded decision rather than a defect. A reader scanning for
 work to do should read **E**, not **E ∪ I**.
 
@@ -147,6 +147,11 @@ work to do should read **E**, not **E ∪ I**.
 | L-E30 | **IK uses approximate angles** (`fast_atan2f` and its neighbours in `skeleton_constraints.cpp`), at most 0.005 radians off. That is the whole difference that remains in the setup poses of raptor and spineboy, about 1 unit. When the first of two bones is much shorter than the second, its angle can be 8 degrees off (10 and 67 units, a random rig). With exact functions all of these are exact | drawing fixes, 2026-12-25 |
 | L-E31 | The curve table has 64 steps (`kCubicBezierLutSize`), so a curve that starts or ends vertically is off for the first or last 1/63 of its time: up to 9 degrees in spineboy's `idle-turn` | drawing fixes, 2026-12-25 |
 | L-E32 | **A broken file can still read past an array or cast a number out of range.** Found by reading 9,652 randomly broken files with ASan and UBSan; all of it is older than the drawing fixes. A path vertex near 1e30 makes the path length infinite, and `sample_path_distance` reads one sample past the end. `parse_index_array` and both `validate_format_version` (`.mskl`, `.matl`) cast a number to an integer before they check its size. A PSD layer with huge bounds reserves its full size, gigabytes, before its data is read | drawing fixes, 2026-12-25 |
+| L-E33 | An edit by `marrow` that arrives while the person works is easy to miss: the faint status text says so until the next action replaces it, then only the undo label and a row in the Agent panel, which is hidden by default. Nothing counts such edits. Whether that is notice enough, and whether three seconds without input is the right rest before the view follows, is for the owner to judge | `marrow` with an open editor, 2026-12-25 |
+| L-E34 | `marrow` can answer `editor_closed` although the edit took effect: when `.marrow-backups/` is deleted, or can no longer be written, between the editor taking the edit and answering, with unsaved work in the editor (the edit is in the editor; in the second case the answer takes 30 s); and when the editor dies between its save and its answer while another program replaces the file (the edit is among the backups) | `marrow` with an open editor, 2026-12-25 |
+| L-E35 | A long `run` against a person who keeps editing is likely to find the project changed each time, and fails after three attempts with `project_changed_in_editor` | `marrow` with an open editor, 2026-12-25 |
+| L-E36 | Each request costs the editor about 0.1 s per 2 MB of project text in the default, unoptimized build, during which its window stands still | `marrow` with an open editor, 2026-12-25 |
+| L-E37 | Edits, a changed project file and a changed rig wait while the person uses a control of the editor. A field, drop-down or colour picker that was left open closes once something has waited and nobody has touched keyboard or mouse buttons for ten seconds. What was typed counts, as after a click elsewhere, except in an editor that draws nothing, such as a minimized one: a number that counts only once it is entered (a vertex weight, Clip Duration) is dropped there. Until the next click the keyboard then does nothing but save, because the keys would be shortcuts. A number field also gives its number up when another window gets the focus, so whoever wants to paste a number has to copy it first. Whoever types without such a pause, or holds a mouse button, leaves agents at `editor_busy` after their 30 s | `marrow` with an open editor, 2026-12-26 |
 
 ## F — permanently open
 
@@ -164,6 +169,8 @@ work to do should read **E**, not **E ∪ I**.
 | L-G3 | A process without GPU access, as in some sandboxes, cannot create a Metal device: `marrow render` then answers `render_unavailable`, and `marrow_renderer_sample` needs `--skip-render`. This row used to say so of the whole host; measured on 2026-12-25, both draw offscreen here | 191, corrected by `marrow render` |
 | L-G4 | A real cross-device rename needs a second volume; this machine has one | 180, 189 |
 | L-G5 | The interactive frame body and the window host need a real display session; `run_headless_smoke` returns before a window host is created | 182 |
+| L-G6 | How fast an editor answers `marrow` was measured after it had been covered, hidden or minimized for three minutes, not for hours. If macOS then slows its loop to a second or more (App Nap), the editor should tell the system that it is serving (`NSProcessInfo beginActivityWithOptions`, in `macos_app_focus.mm`). Until then the 30 s wait covers it, and only `--lock-wait 0` would report `editor_busy` wrongly | `marrow` with an open editor, 2026-12-25 |
+| L-G7 | The locks and the folder between `marrow` and the editor were built and tested on macOS only. Their code for Windows and Linux was never compiled | `marrow` with an open editor, 2026-12-25 |
 
 ## I — deliberate decision, recorded so it is not re-litigated
 
@@ -185,11 +192,17 @@ work to do should read **E**, not **E ∪ I**.
 | L-I14 | MAR-190's staleness digest covers identity and classification only — it is **MAR-189's two-field `identity=change;` list**, not the ten-field tuple MAR-190's design specified, so a provenance edit renaming a stored `slot_name` leaves the modal showing `current_slot: X` while the commit uses `current_slot: Y`. **Inherited deliberately**: a stricter MAR-190-local digest would make the same edit stale on the editor path and not on the agent path, and an inconsistent contract between two entry points is worse than one recorded gap. Raised as a follow-up for the digest's owner | 190 |
 | L-I15 | An attachment **key** may name an attachment of a skin that is not active, and shows it; Spine does not. The `mesh_base` skin of `player_idle` and `marrow.runtime_fixture_smoke` depend on it | drawing fixes, 2026-12-25 |
 | L-I16 | When a transform constraint acts on a sheared or mirrored bone and a later one moves its parent, Spine 4.2 (`Bone.updateAppliedTransform`) shrinks the bone's y axis by the cosine of the shear, and turns a mirrored bone back. Marrow keeps both. A difference from Spine, not a fault | drawing fixes, 2026-12-25 |
+| L-I17 | An edit by `marrow` drops the person's redo steps, as any new edit does. Whoever stepped back only to look loses the way forward when it arrives in that moment | `marrow` with an open editor, 2026-12-25 |
+| L-I18 | A `marrow` that is killed after the editor took its request does not stop the edit, as a kill during a save does not | `marrow` with an open editor, 2026-12-25 |
+| L-I19 | Every command is one of the editor's 100 undo steps, so 100 single commands push the person's older steps out. `cli.md` tells agents to use `run` | `marrow` with an open editor, 2026-12-25 |
+| L-I20 | `marrow undo` restores the project text and nothing else. An edit that also wrote another file, such as a rig or an atlas, would not be taken back whole; none does today | `marrow` with an open editor, 2026-12-25 |
+| L-I21 | Whoever deletes the lock files in `.marrow-backups/` while `marrow` edits lets a second edit in beside the first. No edit is lost: the later one is refused with `project_changed_on_disk`, as seen with four agents while about 25 lock files a second were deleted. An open editor makes its lock again within about a quarter of a second, and a command in between works on the file as if no editor were open | `marrow` with an open editor, 2026-12-26 |
 
 ## The count, and where it disagrees with its own prediction
 
-**101 rows in 8 classes** — A 16, B 18, C 10, D 5, E 29, F 3, G 4, I 16 — after the
-drawing fixes of 2026-12-25. They closed L-E17 to L-E19 (upside-down art, regions
+**113 rows in 8 classes** — A 16, B 18, C 10, D 5, E 34, F 3, G 6, I 21 — since `marrow`
+and an open editor work on one project. After the drawing fixes of 2026-12-25 it was 101
+(E 29, G 4, I 16). Those closed L-E17 to L-E19 (upside-down art, regions
 packed with `rotate`, hidden parts drawn) and L-G1 (Photoshop's layer order, now in
 [psd-record-order.md](psd-record-order.md)); those numbers are not used again.
 

@@ -8,8 +8,10 @@
 #include "imgui.h"
 
 #include "agent_socket.hpp"
+#include "shell_live_project.hpp"
 #include "shell_theme.hpp"
 #include "shell_widgets.hpp"
+#include "timeline_controller.hpp"
 
 namespace marrow::editor::shell {
 
@@ -25,10 +27,13 @@ void draw_agent_window(ShellState* state) {
 
     widgets::panel_head(state->icons, Icon::Eye, "Agent");
 
+    AgentControlState& control = state->agent_control;
+    const bool blocked = control.paused || control.terminated;
+    const bool serving = state->live.server.serving();
     const bool running =
         state->agent_server != nullptr && state->agent_server->is_running();
     const int port = state->agent_listen_port.value_or(kDefaultAgentPort);
-    std::string agent_status = "Off";
+    std::string agent_status = serving ? "Ready" : "Off";
     if (state->agent_control.terminated) {
         agent_status = "Blocked";
     } else if (state->agent_control.paused) {
@@ -46,7 +51,8 @@ void draw_agent_window(ShellState* state) {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, t::kSurfaceCard);
         ImGui::BeginChild("agent_conn", ImVec2(0.0f, 84.0f), true);
         ImGui::Dummy(ImVec2(0.0f, 2.0f));
-        ImGui::TextColored(running ? t::kPrimary : t::kFaint, "●");
+        ImGui::TextColored(
+            (running || serving) && !blocked ? t::kPrimary : t::kFaint, "●");
         ImGui::SameLine(0.0f, 8.0f);
         ImGui::BeginGroup();
         if (running) {
@@ -59,8 +65,12 @@ void draw_agent_window(ShellState* state) {
                                    : "Localhost · token · awaiting handshake.");
         } else {
             ImGui::TextColored(t::kOnSurface, "%s", agent_status.c_str());
-            ImGui::TextColored(t::kFaint,
-                               "Start the socket to let an AI agent connect.");
+            ImGui::TextColored(
+                t::kFaint,
+                "%s",
+                !serving      ? "No agent can reach this editor."
+                    : blocked ? "Agents can read, but not edit."
+                              : "Agents can work here with the marrow command.");
         }
         if (!state->agent_control.current_operation.empty()) {
             ImGui::TextColored(
@@ -74,8 +84,22 @@ void draw_agent_window(ShellState* state) {
         ImGui::PopStyleColor();
     }
 
+    ImGui::PushStyleColor(ImGuiCol_Text, t::kFaint);
+    ImGui::TextWrapped(
+        "Command line: %s",
+        serving ? "serving this project" : state->live.not_serving_reason.c_str());
+    ImGui::PopStyleColor();
+
+    if (ImGui::Button(blocked ? "Allow agents" : "Block agents", ImVec2(-1.0f, 0.0f))) {
+        control.paused = !blocked;
+        control.terminated = !blocked;
+        state->status_message = blocked ? "Agents may edit" : "Agents are blocked";
+    }
+    ImGui::Checkbox("Follow agent edits", &state->live.follow_agent_edits);
+
     // Socket on/off control.
     ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    ImGui::TextColored(t::kFaint, "Socket, for agents that connect through MCP");
     if (state->agent_server == nullptr) {
         ImGui::TextColored(t::kFaint, "Socket unavailable in this build.");
     } else if (running) {
@@ -94,8 +118,8 @@ void draw_agent_window(ShellState* state) {
                       "Start socket on :%d", port);
         if (ImGui::Button(start_label, ImVec2(-1.0f, 0.0f))) {
             if (state->agent_server->start(port, state->agent_token)) {
-                // Starting the socket is an explicit user re-grant; it is the
-                // only path that clears a terminated session.
+                // Starting the socket is an explicit user re-grant, as is "Allow
+                // agents"; nothing else clears a terminated session.
                 state->agent_control.terminated = false;
                 state->agent_control.paused = false;
                 state->agent_listen_port = port;
@@ -119,6 +143,7 @@ void draw_agent_window(ShellState* state) {
             ImGui::TextColored(t::kFaint, "No pending file writes.");
         } else {
             std::optional<std::uint64_t> remove_review_id;
+            std::optional<AgentReviewRequest> approved;
             for (const AgentReviewRequest& request : state->agent_control.review_queue) {
                 ImGui::PushID(static_cast<int>(request.id));
                 ImGui::TextColored(
@@ -155,39 +180,7 @@ void draw_agent_window(ShellState* state) {
                         (request.kind == AgentReviewKind::ImportOrPack &&
                          request.op == "import.psd_layers");
                     if (ImGui::Button(executes ? "Approve" : "Acknowledge")) {
-                        if (request.kind == AgentReviewKind::SaveProject) {
-                            if (save_project_file(state, true)) {
-                                state->status_message =
-                                    "Approved agent request #" +
-                                    std::to_string(request.id);
-                                remove_review_id = request.id;
-                            }
-                        } else if (request.kind == AgentReviewKind::ExportRuntime) {
-                            state->export_binary_output = request.binary_output;
-                            if (export_runtime_assets_file(state, true)) {
-                                state->status_message =
-                                    "Approved agent request #" +
-                                    std::to_string(request.id);
-                                remove_review_id = request.id;
-                            }
-                        } else if (
-                            request.kind == AgentReviewKind::ImportOrPack &&
-                            request.op == "import.psd_layers") {
-                            // The queue entry is removed by `apply_agent_review`
-                            // itself on success, so nothing is set here. A failed
-                            // commit leaves the request in place deliberately: the
-                            // bundle is unchanged and the request is the only
-                            // record of what was asked.
-                            const AgentDispatchResult applied = apply_agent_review(
-                                state->session, state->agent_control, request.id);
-                            state->status_message = applied.message;
-                        } else {
-                            state->status_message =
-                                "Acknowledged import/pack request #" +
-                                std::to_string(request.id) +
-                                " (not executed; run the CLI importer to apply it)";
-                            remove_review_id = request.id;
-                        }
+                        approved = request;
                     }
                     ImGui::SameLine();
                 }
@@ -198,6 +191,42 @@ void draw_agent_window(ShellState* state) {
                 }
                 ImGui::Separator();
                 ImGui::PopID();
+            }
+            if (approved.has_value()) {
+                // Not in the loop: carrying a request out may take it from the queue.
+                if (approved->kind == AgentReviewKind::SaveProject) {
+                    if (save_project_file(state, true)) {
+                        state->status_message =
+                            "Approved agent request #" +
+                            std::to_string(approved->id);
+                        remove_review_id = approved->id;
+                    }
+                } else if (approved->kind == AgentReviewKind::ExportRuntime) {
+                    state->export_binary_output = approved->binary_output;
+                    if (export_runtime_assets_file(state, true)) {
+                        state->status_message =
+                            "Approved agent request #" +
+                            std::to_string(approved->id);
+                        remove_review_id = approved->id;
+                    }
+                } else if (
+                    approved->kind == AgentReviewKind::ImportOrPack &&
+                    approved->op == "import.psd_layers") {
+                    // The queue entry is removed by `apply_agent_review`
+                    // itself on success, so nothing is set here. A failed
+                    // commit leaves the request in place deliberately: the
+                    // bundle is unchanged and the request is the only
+                    // record of what was asked.
+                    const AgentDispatchResult applied = apply_agent_review(
+                        state->session, state->agent_control, approved->id);
+                    state->status_message = applied.message;
+                } else {
+                    state->status_message =
+                        "Acknowledged import/pack request #" +
+                        std::to_string(approved->id) +
+                        " (not executed; run the CLI importer to apply it)";
+                    remove_review_id = approved->id;
+                }
             }
             if (remove_review_id.has_value()) {
                 state->agent_control.review_queue.erase(
@@ -215,7 +244,7 @@ void draw_agent_window(ShellState* state) {
     }
 
     ImGui::Dummy(ImVec2(0.0f, 10.0f));
-    if (widgets::section_header("Activity", running ? "live" : "off")) {
+    if (widgets::section_header("Activity", running || serving ? "live" : "off")) {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, t::kSurfaceLow);
         ImGui::BeginChild("agent_feed", ImVec2(0.0f, 0.0f), false);
         if (state->agent_control.activity_log.empty()) {
@@ -238,6 +267,17 @@ void draw_agent_window(ShellState* state) {
                         it->requires_review ? t::kPrimary : t::kFaint,
                         "%s",
                         it->requires_review ? "review" : "edit");
+                }
+                if (!it->focus_animation.empty()) {
+                    ImGui::SameLine();
+                    ImGui::PushID(static_cast<int>(it->id));
+                    if (ImGui::SmallButton("Show")) {
+                        if (state->timeline_playing) {
+                            toggle_timeline_playback(state);
+                        }
+                        show_agent_edit(state, *it);
+                    }
+                    ImGui::PopID();
                 }
                 ImGui::TextColored(t::kFaint, "%s", it->message.c_str());
                 ImGui::Separator();

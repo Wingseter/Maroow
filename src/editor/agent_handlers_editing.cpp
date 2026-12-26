@@ -72,29 +72,6 @@ runtime::VectorSample sampled_vector(
     return {authored(value.x), authored(value.y)};
 }
 
-std::string transform_channel_name(TransformTimelineChannel channel) {
-    switch (channel) {
-    case TransformTimelineChannel::Rotate: return "rotate";
-    case TransformTimelineChannel::Translate: return "translate";
-    case TransformTimelineChannel::Scale: return "scale";
-    case TransformTimelineChannel::Shear: return "shear";
-    }
-    return "rotate";
-}
-
-std::string timeline_key_kind_name(TimelineKeyKind kind) {
-    switch (kind) {
-    case TimelineKeyKind::Transform: return "transform";
-    case TimelineKeyKind::Deform: return "deform";
-    case TimelineKeyKind::DrawOrder: return "draw_order";
-    case TimelineKeyKind::Event: return "event";
-    case TimelineKeyKind::SlotColor: return "slot_color";
-    case TimelineKeyKind::SlotAttachment: return "slot_attachment";
-    case TimelineKeyKind::Inherit: return "inherit";
-    }
-    return "transform";
-}
-
 /** @brief Encodes an easing exactly as the `.marrow`/`.mskl` `curve` field. */
 json::Value interpolation_curve_value(const runtime::Interpolation& interpolation) {
     switch (interpolation.kind()) {

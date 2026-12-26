@@ -15,11 +15,12 @@ Maroow Agent Control allows AI agents to interact with the Maroow 2D animation e
   editor review requests instead of writing files immediately.
 - **Path Whitelisting**: File-write review requests are limited to the project directory,
   the resolved export directory, and temporary paths under `/tmp`.
-- **The `marrow` Command Writes Directly**: It runs the same operations without an
-  editor, saves edits at once and asks nobody. It writes only inside the project's
-  directory and keeps backups. Close the project in the editor before using it: the
-  editor does not notice the change, and its next save overwrites it. See
-  [cli.md](cli.md).
+- **The `marrow` Command Writes Directly**: It runs the same operations and asks nobody.
+  It writes only inside the project's directory and keeps backups. While the project is
+  open in an editor, its edits go into that editor as undo steps, and it saves them only
+  when the person has no unsaved changes. See [cli.md](cli.md#with-the-editor-open).
+- **The Person's Switch**: **Block agents** in the Agent panel refuses every edit, from
+  the socket and from `marrow`, until the person allows them again. Reading still works.
 
 ## Implemented Scope
 
@@ -36,6 +37,18 @@ such as `spine_to_marrow`.
 
 There is no separate `move_bone` op - bone motion is expressed as
 `set_transform` keyframes, matching the editor's data model.
+
+## When the Editor Is Busy
+
+Commands of the socket, reading ones too, wait while the person drags something, uses a
+field, a button or a drop-down, or answers a dialog. After 25 seconds the editor withdraws
+the command and answers with the error code `editor_busy`. Nothing was done then, and the
+command can be sent again.
+
+The editor serves one client at a time; another one is not read before the first
+disconnects. A client keeps its connection open until it has the answer. When it closes it
+earlier, or only its sending side, the command does not run, unless the editor has begun
+with it, and the answer is `connection_closed`.
 
 ## MCP Tools
 
@@ -77,7 +90,8 @@ There is no separate `move_bone` op - bone motion is expressed as
 - `runtime.validate`: Builds runtime data and returns diagnostics.
 - `compare_runtime_export`: Exports JSON/binary files to a temporary directory
   and returns round-trip comparison metrics.
-- `agent.permissions.describe`: Returns pause/termination/review state.
+- `agent.permissions.describe`: Returns pause/termination/review state. Not in `marrow`,
+  where `editor.describe` tells whether agents are blocked.
 
 ### Editing
 - `batch`: Applies up to 2000 edit operations as one undo step, or none of them, and

@@ -835,7 +835,8 @@ PathDistanceSample sample_path_distance(
     if (samples.size() == 1 || distance <= samples.front().distance) {
         return samples.front();
     }
-    if (distance >= samples.back().distance) {
+    // Written so that it holds for a distance that is not a number too: a huge scale makes one.
+    if (!(distance < samples.back().distance)) {
         return samples.back();
     }
 

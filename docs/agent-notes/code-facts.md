@@ -313,6 +313,21 @@ can reorder or move bones"*) and calls `reconcile_selection_to_runtime` and
 a different defect class from the use-after-free** — wrong data rather than freed
 memory — and it is unfixed.
 
+## An edit replaces the runtime data in the middle of a frame
+
+A panel takes `*load_result.skeleton_data` by reference, draws a widget, the widget edits
+the project, and the rest of the panel reads on from what the session has replaced. Two
+panels crashed on it (the drop-down "Event" of an event key, "Add IK Constraint").
+
+`EditorSession` therefore keeps every replaced version, with its posed skeleton and
+animation state, while `keep_replaced_runtime` says so: `tick_live_project` frees them when it
+begins, keeps none for the batches it runs, and switches the keeping on for the frame that
+follows. A command-line host never calls it and keeps nothing. References may be held to the
+end of the frame, not beyond.
+
+It does not cover `ProjectData`, which is changed in place: a reference to an element of one
+of its lists is dead after an edit. Copy the element, or look it up again.
+
 ## Four dead symbols were removed; MAR-175's design doc still says one is "retained"
 
 Removed after proving zero references across `src/`, `include/`, `tools/`,

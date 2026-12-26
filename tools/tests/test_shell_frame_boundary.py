@@ -15,8 +15,8 @@ APP = "src/editor/shell_main.cpp"
 SMOKE = "src/editor/shell_smoke_frames.cpp"
 FRAME = "src/editor/shell_frame.cpp"
 CALLS = {
-    APP: "draw_shell_frame(*shell_state, delta_time);",
-    SMOKE: "draw_shell_frame(shell_state, io.DeltaTime);",
+    APP: "draw_shell_frame(*shell_state);",
+    SMOKE: "draw_shell_frame(shell_state);",
 }
 
 
@@ -97,7 +97,7 @@ class ShellFrameBoundaryTests(unittest.TestCase):
 
     def test_empty_coordinator_is_rejected(self):
         (self.root / FRAME).write_text(
-            "void draw_shell_frame(ShellState&, double) {}\n", encoding="utf-8")
+            "void draw_shell_frame(ShellState&) {}\n", encoding="utf-8")
         code, output = self.guard()
         self.assertNotEqual(code, 0, output)
         self.assertIn("no window composition", output)
@@ -105,7 +105,7 @@ class ShellFrameBoundaryTests(unittest.TestCase):
     def test_frame_lifecycle_stays_in_hosts(self):
         for illegal in ("ImGui::NewFrame();", "ImGui::Render();", "sg_begin_pass(nullptr);"):
             with self.subTest(illegal=illegal):
-                anchor = "void draw_shell_frame(ShellState& state, double elapsed_seconds) {"
+                anchor = "void draw_shell_frame(ShellState& state) {"
                 self.replace(FRAME, anchor, anchor + "\n" + illegal)
                 code, output = self.guard()
                 self.assertNotEqual(code, 0, output)

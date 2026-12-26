@@ -4,10 +4,15 @@
 call opens the project, does one thing, prints one line of JSON and exits. The
 operations and their names are those of [agent control](agent-control.md).
 
-**Close the project in the Marrow editor before you edit it here.** The editor
-does not notice that the `.marrow` file changed, and its next save overwrites
-your edits. If it was open, choose **Reload Project** there before you save;
-that drops the unsaved changes of the editor.
+A person may have the project open in the Marrow editor at the same time. The commands are
+the same, and neither of you overwrites the other. Look at two things:
+
+- `editor.unsaved` in the result of an edit. If it is `true`, the edit is in the editor but
+  not yet in the file, and the person saves it.
+- The project itself, before you say that you are done. The person can change your edits or
+  take them back at any time, and nothing tells you.
+
+More under [With the editor open](#with-the-editor-open).
 
 ```sh
 cmake -S . -B build && cmake --build build --target marrow
@@ -59,7 +64,8 @@ $ marrow render hero/player_idle.marrow animation=idle size=256 sheet=true out=a
 - `--args '{"bone":"12"}'` gives all arguments as one object, for text that is also
   JSON.
 - `run` reads its file, or stdin for `-`: an array of up to 2000
-  `{"op":…,"args":{…}}`, or `{"commands":[…],"label":"…"}`.
+  `{"op":…,"args":{…}}`, or `{"commands":[…],"label":"…"}`. The label names the undo step
+  in the editor, so say there what the edit is for.
 - `--dry-run` applies an edit in memory, reports what would change and writes
   nothing. It is an option, never an argument, also where a schema lists `dry_run`.
 
@@ -71,34 +77,122 @@ when it did not work and `message` the explanation.
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Done |
-| 1 | Refused or failed; the project file is unchanged |
+| 1 | Refused or failed. Neither the project file nor the project in the editor was changed; only `editor_closed` cannot tell |
 | 2 | The command line is wrong and nothing was run: `usage` or `unknown_operation`. Arguments that do not fit the schema count as that, in a `run` file too |
 
-An edit that finds everything as requested also counts as done: `saved` is `null`,
-and `unchanged` lists the commands that had nothing to do. More than 20 commands get no
-`results`. In a dry run, `project_changed` means that the project would change.
-`timeline.retime_keyframes` refuses a move that would reach another key, and says how
-far the keys can go.
+The result of an edit says whether it is on disk:
+
+| `saved` | Meaning |
+| --- | --- |
+| `{"path":…,"backup":…}` | The file holds the edit, and `backup` what it held before |
+| `null`, and `scene_delta.project_changed` is `true` | The edit is in the editor and not in the file, because the editor holds unsaved changes. The person saves |
+| `null`, and `scene_delta.project_changed` is `false` | The project already was as requested. `unchanged` lists the commands that had nothing to do |
+
+More than 20 commands get no `results`. In a dry run, `project_changed` means that the
+project would change. `timeline.retime_keyframes` refuses a move that would reach another
+key, and says how far the keys can go.
 
 | `error.code` | What to do |
 | --- | --- |
-| `project_open_failed` | The message names the file and the place in it |
+| `project_open_failed` | The message names the file and the place in it, such as the marks of a git conflict. Reading again does not help, and an open editor goes on showing the version it holds. A person has to repair the file, unless that is your task |
+| `invalid_request`, `not_found`, `validation_failed` | The edit does not fit the project, and the message says why. It counts the commands of a `run` from 0, as `scene_delta.failed_index` does |
 | `project_busy` | Another `marrow` edit still runs. Try again, or wait longer with `--lock-wait` |
 | `project_changed_on_disk` | Another program wrote the project during the command. Read it again, then repeat the edit |
-| `lock_failed`, `backup_failed`, `save_failed` | The project's directory cannot be written, or the disk is full |
-| `unsupported`, `review_required` | See [Imports](#imports) |
+| `nothing_to_undo` | See [Taking an edit back](#taking-an-edit-back) |
+| `editor_busy` | The person is in the middle of a drag, of typing, of a choice or of a dialog. Try again, or wait longer with `--lock-wait` |
+| `project_changed_in_editor` | The person changed the project during each of three attempts. Try again; split a long `run` |
+| `agents_blocked` | The person blocked agents in the editor. Reads and dry runs still work. Stop and say so to whoever gave you the task; `agents_blocked` in `editor.describe` tells when it is over |
+| `editor_closed` | The editor closed during the command, or could not write its answer. Read the project again, and repeat the command if it had no effect |
+| `editor_refused` | The editor could not take the edit, and the message says why. Usually the rig files changed meanwhile: try again |
+| `version_mismatch` | The editor and `marrow` are different builds. Build both from the same source |
+| `lock_failed`, `backup_failed`, `save_failed` | The project's directory cannot be written, the disk is full, or `.marrow-backups` is a link, behind which `marrow` writes nothing. The message says which |
+| `review_required` | For `save`: the editor holds unsaved changes, and the save waits for the person's approval. For an import, see [Imports](#imports) |
+| `unsupported` | `redo` and `agent.*` do not exist here: send the edit again, and leave the switch for agents to the person. For an import, see [Imports](#imports) |
 | `render_failed`, `atlas_image_missing`, `render_unsupported`, `render_unavailable` | See [Drawing](#drawing) |
 
-## Saving, backups and the lock
+## With the editor open
+
+`marrow` notices by itself that an editor has the project open. Every successful result
+then also has `"editor":{"unsaved":…}`: whether the editor holds changes that are not in
+the file.
+
+- Reads, `--dry-run` and `render` show the project as it is in the editor, unsaved
+  changes included. While `unsaved` is `false`, the file holds the same.
+- An edit appears in the editor at once, as one undo step named after it, such as
+  "Agent: set_transform". The person can take it back with Undo.
+- The edit is saved too, unless the person has unsaved changes. Those are theirs to save,
+  so the edit then waits in the editor with them. If the person only took your edit back,
+  that does not count: your next one is saved.
+- With unsaved changes in the editor, `save` asks the person and answers `review_required`;
+  asking again changes nothing. They approve what the editor holds at that moment.
+  `save_waits` in `editor.describe` is `true` until they decide. If `unsaved` is still
+  `true` after that, they refused.
+- The person's view moves to the edited animation and time only while **Follow agent
+  edits** is on in the Agent panel, nothing is playing, and the person has no unsaved
+  changes and has not touched keyboard or mouse buttons for three seconds. Camera and
+  selection never change.
+- **Block agents** in the Agent panel stops all edits until the person allows them again.
+- The editor keeps 100 undo steps and each command takes one. Send related edits as one
+  `run`, so that the person's own steps stay.
+
+`editor.describe` tells what the person looks at and has selected, or `{"open":false}`:
+
+```console
+$ marrow editor.describe hero/player_idle.marrow
+{…,"scene_delta":{"agents_blocked":false,"animation":"idle","last_step":null,"open":true,"playing":false,"save_waits":false,"selection":{"bones":["arm_l"],"keys":[],"slots":[]},"time":0,"unsaved":false}}
+```
+
+`last_step` is the newest undo step there, whether it was yours or the person's.
+
+This needs no network, only a sandbox that may write in the project's directory.
+
+If `editor.describe` says `{"open":false}` although an editor shows the project, its Agent
+panel says why, in the line "Command line: …". An editor without that line is an older
+build: close the project there before you edit it here, or its next save overwrites your
+edits.
+
+## Taking an edit back
+
+`marrow undo <project>` takes back the last edit that `marrow` made, a whole `run` at
+once, and the one before it when called again: up to 20 in a row.
+
+**The last edit may be another agent's.** `undo` does not know who sent it. When several
+work on one project, call it with `--dry-run` first: `scene_delta.changes` lists what
+it would take back, as it does after the real call.
+
+It works only while the project is exactly as that edit left it. Once a person or another
+program changed it, or the person already took the edit back, the answer is
+`nothing_to_undo` and nothing happens, so `undo` never takes back what a person did. Send
+the opposite edit instead, or go back to a [backup](#saving-and-backups).
+
+The opposite edit sets the keys to what `before` said in `scene_delta.changes`, and removes
+those that had none. The last key of a lane cannot be removed. To empty a lane that your
+edit gave a bone, set its key at time 0 to the setup pose, which `bones.describe` gives,
+and remove the others. `timeline.keys` then no longer lists the lane, though the file keeps
+that one key.
+
+In the editor an `undo` is one more undo step, "Agent: undo", and not a step back in the
+person's history. An `undo` is saved or not by the same rule as an edit. The person can take
+it back like any other: your edit is then there again, `last_step` in `editor.describe` names
+it, and `undo` answers `nothing_to_undo`. Leave it and say so, unless your task says that it
+must go: then send the opposite edit.
+
+## Saving and backups
 
 - An edit, `batch` or `run` saves the project once, after its last command.
-- Before a save replaces the project, the old version is kept in `.marrow-backups/`
-  beside it. There is no `undo` here: to go back, copy the file that `saved.backup`
-  names over the project. The newest file there is not the old version but the one just
-  written. The newest 20 versions written by `marrow` stay, and separately the newest 20
-  written by anything else. Git ignores the directory.
-- Edits of one project wait for each other, up to 30 seconds or `--lock-wait <seconds>`.
-  Reads and dry runs do not wait. The editor and git do not take the lock.
+- Before `marrow` replaces the project, the old version is kept in `.marrow-backups/`
+  beside it. The person's own Save keeps none. To go back further than `undo` does, copy
+  the file that `saved.backup` names over the project. The newest file there is not the
+  old version but the one just written. The newest 20 versions written by `marrow` stay,
+  and separately the newest 20 written by anything else. The directory is marrow's own:
+  read and copy from it, but change nothing in it. Git ignores it.
+- Edits of one project wait for each other, and every command waits for a busy editor:
+  up to 30 seconds, or `--lock-wait <seconds>`. An edit also waits while the person
+  uses a control of the editor: a pressed button, an open drop-down or colour picker, a field
+  with the text cursor in it. After ten seconds without a key or mouse button the editor
+  closes it, and the edit goes on.
+- When git or another program changes the file, an open editor loads the new version as
+  one undo step, or asks the person if there are unsaved changes.
 - `save path=<file>.marrow` writes a copy under another name, and `export_runtime`
   writes the runtime files. Both stay inside the project's directory; anything else is
   `forbidden_path`. An export keeps no backup.

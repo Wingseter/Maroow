@@ -144,6 +144,17 @@ bool apply_project_command_change(
         allow_merge);
 }
 
+namespace {
+
+/// The step may have been made while the animation played, and brings that state back.
+void rest_if_paused(ShellState* state) {
+    if (!state->timeline_playing) {
+        state->session.set_playing(false);
+    }
+}
+
+} // namespace
+
 bool undo_project_change(ShellState* state) {
     if (!state->load_result || state->load_result.project == nullptr) {
         return false;
@@ -160,6 +171,7 @@ bool undo_project_change(ShellState* state) {
         update_project_dirty_state(state);
         return false;
     }
+    rest_if_paused(state);
     sync_shell_from_editor_session(state);
     if (!apply_current_animation_state_to_preview(state)) {
         state->status_message = "Undo failed";
@@ -190,6 +202,7 @@ bool redo_project_change(ShellState* state) {
         update_project_dirty_state(state);
         return false;
     }
+    rest_if_paused(state);
     sync_shell_from_editor_session(state);
     if (!apply_current_animation_state_to_preview(state)) {
         state->status_message = "Redo failed";
@@ -238,13 +251,7 @@ void handle_project_history_shortcuts(ShellState* state) {
     if (ImGui::Shortcut(ImGuiKey_Space, ImGuiInputFlags_RouteGlobal)) {
         if (state->shell_mode != ShellMode::Parameter &&
             selected_animation(*state) != nullptr) {
-            state->timeline_playing = !state->timeline_playing;
-            if (state->timeline_playing) {
-                refresh_preview_pose(state);
-            }
-            state->status_message =
-                std::string(state->timeline_playing ? "Playing " : "Paused ") +
-                state->selected_animation_name;
+            toggle_timeline_playback(state);
         }
     }
 

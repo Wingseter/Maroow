@@ -8,6 +8,7 @@
 
 #include "imgui.h"
 
+#include "project_backup.hpp"
 #include "shell_asset_watch.hpp"
 #include "shell_state.hpp"
 #include "shell_theme.hpp"
@@ -583,6 +584,11 @@ bool apply_save_as(ShellState* state, const std::filesystem::path& chosen) {
         return false;
     }
 
+    if (chosen == state->project_path && !state->session.project_file_text().empty()) {
+        // "Replaces the existing file" was said of the version the person knows.
+        return save_project_file(state, true);
+    }
+
     const marrow::editor::ProjectSaveResult result = state->session.save(chosen);
     if (!result) {
         state->error_message = result.error.has_value()
@@ -844,8 +850,9 @@ bool apply_pending_file_action(ShellState* state) {
     if (is_open) {
         // The CHOSEN path, not state->project_path: reusing reload_project would
         // require moving the shell's path before knowing the open succeeded.
+        const std::filesystem::path path = project_path_to_open(pending.path);
         const marrow::editor::ProjectLoadResult attempted =
-            state->session.open(pending.path);
+            state->session.open(path);
         if (!attempted) {
             state->status_message = "Project load failed";
             state->error_message = attempted.error.has_value()
@@ -853,7 +860,7 @@ bool apply_pending_file_action(ShellState* state) {
                 : "Unknown project load failure.";
             return false;
         }
-        state->project_path = pending.path;
+        state->project_path = path;
         adopt_session_project_into_shell(
             state,
             previous_animation_name,
@@ -865,11 +872,11 @@ bool apply_pending_file_action(ShellState* state) {
         // MAR-183: recorded AFTER the open succeeded and after project_path
         // moved, so the recorded path and the shell agree, and a failed open --
         // which returned above -- records nothing.
-        record_recent_project(state, pending.path);
+        record_recent_project(state, path);
         // This session was OPENED, not created: any arm a previous New left
         // behind belongs to a session that no longer exists.
         state->pending_recent_on_first_save.reset();
-        state->status_message = "Opened " + pending.path.string();
+        state->status_message = "Opened " + path.string();
         return true;
     }
 
@@ -894,6 +901,7 @@ bool apply_pending_file_action(ShellState* state) {
         return false;
     }
     state->project_path = pending.path;
+    state->file_text_before_new = detail::read_file_bytes(pending.path);
     // MAR-183: ARM, do not record. `create` writes nothing to disk, so there is
     // no file to put in a list of things the user can re-open. The first save
     // that writes THIS path consumes the arm.
@@ -990,10 +998,63 @@ bool draw_dirty_intent_modal(ShellState* state) {
     return true;
 }
 
+/**
+ * @brief Draws the question which version of a project file changed on disk counts.
+ * @return Whether the prompt owns this frame, i.e. nothing else may draw.
+ */
+bool draw_disk_change_modal(ShellState* state) {
+    if (!state->live.disk_prompt.has_value()) {
+        return false;
+    }
+    DiskChangePrompt& prompt = *state->live.disk_prompt;
+    if (!prompt.opened) {
+        ImGui::OpenPopup(kDiskChangeModal);
+        prompt.opened = true;
+    }
+    if (!ImGui::BeginPopupModal(
+            kDiskChangeModal, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        // Neither answer is a safe default, so a popup closed some other way comes back.
+        prompt.opened = false;
+        return true;
+    }
+
+    ImGui::TextUnformatted("The project file changed on disk.");
+    ImGui::TextColored(th::kFaint, "%s", state->project_path.string().c_str());
+    ImGui::TextUnformatted(
+        "Load from disk: take the file's version. Yours is kept in .marrow-backups.");
+    ImGui::TextUnformatted(
+        "Keep mine: the next save replaces the file. Its version is kept in .marrow-backups.");
+    if (!prompt.error.empty()) {
+        ImGui::TextColored(th::kTertiary, "%s", prompt.error.c_str());
+    }
+    ImGui::Separator();
+
+    std::optional<DiskChangeChoice> choice;
+    if (ImGui::Button("Load from disk")) {
+        choice = DiskChangeChoice::Load;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Keep mine")) {
+        choice = DiskChangeChoice::Keep;
+    }
+    if (choice.has_value()) {
+        resolve_disk_change(state, *choice);
+        if (!state->live.disk_prompt.has_value()) {
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    ImGui::EndPopup();
+    return true;
+}
+
 } // namespace
 
 void draw_file_path_modals(ShellState* state) {
     if (state == nullptr) {
+        return;
+    }
+    // First, because "Save" in the unsaved-changes prompt may have raised it.
+    if (draw_disk_change_modal(state)) {
         return;
     }
     if (draw_dirty_intent_modal(state)) {

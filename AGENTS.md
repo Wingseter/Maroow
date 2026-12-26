@@ -34,7 +34,7 @@ cmake -S . -B build
 cmake --build build -j 8
 ctest --test-dir build --output-on-failure      # narrow with -L runtime, -L editor, or -R <name>
 ./build/marrow_editor_shell --project assets/fixtures/player_idle.marrow
-./build/marrow help                             # close the project in the editor before editing it with this
+./build/marrow help                             # works while the project is open in the editor
 ```
 
 ## Where to look

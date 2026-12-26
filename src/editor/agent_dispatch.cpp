@@ -728,27 +728,15 @@ void append_activity(AgentControlState& control, AgentDispatchResult* result) {
     if (result == nullptr) {
         return;
     }
-    result->activity_id = control.next_activity_id++;
-
     AgentActivityEntry entry;
-    entry.id = result->activity_id;
     entry.op = result->op;
     entry.category = result->category;
     entry.ok = result->ok;
     entry.mutating = result->mutating;
     entry.requires_review = result->requires_review;
     entry.message = result->message;
-    control.activity_log.push_back(std::move(entry));
-    control.current_operation.clear();
-    control.last_result = result->message;
-
-    if (control.activity_log.size() > kMaxAgentActivityEntries) {
-        const std::size_t overflow =
-            control.activity_log.size() - kMaxAgentActivityEntries;
-        control.activity_log.erase(
-            control.activity_log.begin(),
-            control.activity_log.begin() + static_cast<std::ptrdiff_t>(overflow));
-    }
+    result->activity_id =
+        AgentCommandDispatcher::record_activity(control, std::move(entry));
 }
 
 json::Value operation_specs_value(AgentWritePolicy write_policy) {
@@ -1090,6 +1078,25 @@ AgentDispatchResult AgentCommandDispatcher::dispatch(
     AgentDispatchResult result = run_command(context, cmd);
     append_activity(context.control, &result);
     return result;
+}
+
+std::uint64_t AgentCommandDispatcher::record_activity(
+    AgentControlState& control,
+    AgentActivityEntry entry) {
+    const std::uint64_t id = control.next_activity_id++;
+    entry.id = id;
+    control.current_operation.clear();
+    control.last_result = entry.message;
+    control.activity_log.push_back(std::move(entry));
+
+    if (control.activity_log.size() > kMaxAgentActivityEntries) {
+        const std::size_t overflow =
+            control.activity_log.size() - kMaxAgentActivityEntries;
+        control.activity_log.erase(
+            control.activity_log.begin(),
+            control.activity_log.begin() + static_cast<std::ptrdiff_t>(overflow));
+    }
+    return id;
 }
 
 json::Value AgentCommandDispatcher::result_to_json(AgentDispatchResult result) {

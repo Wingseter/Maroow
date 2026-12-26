@@ -20,6 +20,14 @@ namespace marrow::editor::detail {
 
 inline constexpr std::string_view kBackupDirectoryName = ".marrow-backups";
 
+/// @brief Whether `path` is a directory itself. A link to one, which a downloaded project may
+/// hold in place of a directory of ours, is not.
+bool real_directory(const std::filesystem::path& path);
+
+/// @brief Creates `path` unless it is there. Refuses a link: behind it are somebody's files.
+/// @return Empty on success, otherwise what failed.
+std::string make_real_directory(const std::filesystem::path& path);
+
 /// @brief Creates the backup directory, which git ignores by itself.
 /// @return Empty on success, otherwise what failed.
 std::string create_backup_directory(

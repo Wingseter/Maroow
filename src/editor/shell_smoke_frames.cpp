@@ -63,7 +63,7 @@ bool render_headless_smoke_frames(
     for (int frame_index = 0; frame_index < frame_count; ++frame_index) {
         io.DeltaTime = 1.0f / 60.0f;
         ImGui::NewFrame();
-        draw_shell_frame(shell_state, io.DeltaTime);
+        draw_shell_frame(shell_state);
 
         const ImGuiWindow* agent_window = ImGui::FindWindowByName(kAgentWindowTitle);
         if (agent_window == nullptr || !agent_window->Active) {

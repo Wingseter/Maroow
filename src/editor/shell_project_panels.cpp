@@ -13,7 +13,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 
-#include "agent_socket.hpp"
+#include "shell_live_project.hpp"
 #include "timeline_controller.hpp"
 #include "shell_asset_watch.hpp"
 #include "shell_file_paths.hpp"
@@ -771,15 +771,20 @@ void draw_menu_bar(ShellState* state) {
     }
 
     if (ImGui::BeginMenu("Edit")) {
+        // What follows ### is the item's id, whatever its text says.
+        const std::string undo_item =
+            "Undo " + std::string(state->session.undo_label()) + "###Undo";
+        const std::string redo_item =
+            "Redo " + std::string(state->session.redo_label()) + "###Redo";
         if (ImGui::MenuItem(
-                "Undo",
+                undo_item.c_str(),
                 "Ctrl+Z",
                 false,
                 !authoring_gesture_active(*state) && state->session.can_undo())) {
             undo_project_change(state);
         }
         if (ImGui::MenuItem(
-                "Redo",
+                redo_item.c_str(),
                 "Ctrl+Shift+Z / Ctrl+Y",
                 false,
                 !authoring_gesture_active(*state) && state->session.can_redo())) {
@@ -910,17 +915,9 @@ void draw_menu_bar(ShellState* state) {
     // Right cluster: status message + agent presence chip. Global actions
     // moved to the secondary toolbar tier (draw_shell_toolbar).
     namespace th = marrow::editor::shell::theme;
-    const bool agent_running =
-        state->agent_server != nullptr && state->agent_server->is_running();
-    char presence[80];
-    if (agent_running) {
-        std::snprintf(presence, sizeof(presence), "AGENT · LISTENING :%d",
-                      state->agent_listen_port.value_or(kDefaultAgentPort));
-    } else {
-        std::snprintf(presence, sizeof(presence), "AGENT · OFF");
-    }
+    const AgentChip agent = agent_chip(*state);
     const float chip_w =
-        ImGui::CalcTextSize(presence).x + 16.0f + 12.0f;  // pad + dot
+        ImGui::CalcTextSize(agent.text.c_str()).x + 16.0f + 12.0f;  // pad + dot
     const float status_w =
         state->status_message.empty()
             ? 0.0f
@@ -936,10 +933,10 @@ void draw_menu_bar(ShellState* state) {
         ImGui::TextColored(th::kFaint, "%s", state->status_message.c_str());
         ImGui::SameLine(0.0f, 16.0f);
     }
-    widgets::chip(presence,
-                  agent_running ? widgets::ChipTone::Prim
-                                : widgets::ChipTone::Neutral,
-                  true);
+    widgets::chip(agent.text.c_str(), agent.tone, true);
+    if (ImGui::IsItemClicked()) {
+        state->show_agent_panel = !state->show_agent_panel;
+    }
 
     ImGui::EndMainMenuBar();
 

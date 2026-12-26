@@ -8,12 +8,15 @@
 #include "marrow/allocator.hpp"
 #include "marrow/editor/authoring.hpp"
 #include "marrow/runtime/parameter_state.hpp"
+#include "project_internal.hpp"
 
 namespace marrow::editor {
 namespace {
 
 constexpr std::size_t kMaximumHistoryDepth = 100U;
 constexpr double kPreviewStepSeconds = 1.0 / 60.0;
+/// Ten minutes of steps. Beyond, the steps grow instead: a key days away must not stop the editor.
+constexpr double kMaxPreviewSteps = 36000.0;
 
 bool attachment_override_equal(
     const std::optional<PreviewAttachmentOverride>& left,
@@ -1026,11 +1029,12 @@ private:
             }
         }
 
+        const double step = std::max(kPreviewStepSeconds, state_.time_seconds / kMaxPreviewSteps);
         double elapsed = 0.0;
-        while ((elapsed + kPreviewStepSeconds) < (state_.time_seconds - 1e-9)) {
-            animation_state_->update(kPreviewStepSeconds);
+        while ((elapsed + step) < (state_.time_seconds - 1e-9)) {
+            animation_state_->update(step);
             accumulate_root_motion();
-            elapsed += kPreviewStepSeconds;
+            elapsed += step;
         }
         const double final_step = state_.time_seconds - elapsed;
         if (final_step > 1e-9) {
@@ -1159,6 +1163,8 @@ struct EditorSession::Impl {
 
     ProjectLoadResult load;
     PreviewController preview;
+    /// @brief See `keep_replaced_runtime`. Unset while they are not kept.
+    std::optional<std::vector<PreviewController>> replaced_previews;
     std::vector<HistoryEntry> undo_entries;
     std::vector<HistoryEntry> redo_entries;
     /// @brief A redo stack set aside across a speculative edit. One slot.
@@ -1181,6 +1187,13 @@ struct EditorSession::Impl {
 
     bool editing() const noexcept {
         return active_transaction.has_value() || edit_group.has_value();
+    }
+
+    void replace_preview(PreviewController next) {
+        if (replaced_previews.has_value()) {
+            replaced_previews->push_back(std::move(preview));
+        }
+        preview = std::move(next);
     }
 
     HistorySnapshot capture_history() const {
@@ -1317,7 +1330,7 @@ struct EditorSession::Impl {
                     &ignored_error)) {
                 restored_preview.restore_transient_state(transaction.before_preview);
                 load.skeleton_data = std::move(transaction.before_runtime);
-                preview = std::move(restored_preview);
+                replace_preview(std::move(restored_preview));
                 ++runtime_revision;
                 ++preview_revision;
             }
@@ -1405,7 +1418,7 @@ struct EditorSession::Impl {
         }
 
         load.skeleton_data = runtime_result.skeleton_data;
-        preview = std::move(next_preview);
+        replace_preview(std::move(next_preview));
         active_transaction->runtime_is_current = true;
         active_transaction->live_refresh_applied = true;
         update_dirty();
@@ -1547,7 +1560,7 @@ struct EditorSession::Impl {
             if (!playback_changed) {
                 next_preview.restore_transient_state(preserved_preview);
             }
-            preview = std::move(next_preview);
+            replace_preview(std::move(next_preview));
             load.skeleton_data = std::move(next_runtime);
             ++runtime_revision;
             ++preview_revision;
@@ -1666,7 +1679,7 @@ struct EditorSession::Impl {
             if (!playback_changed) {
                 next_preview.restore_transient_state(current_preview);
             }
-            preview = std::move(next_preview);
+            replace_preview(std::move(next_preview));
             load.skeleton_data = std::move(next_runtime);
             ++runtime_revision;
             ++preview_revision;
@@ -1704,6 +1717,53 @@ struct EditorSession::Impl {
         }
         update_dirty();
         return SessionResult{true, std::nullopt};
+    }
+
+    ProjectLoadResult open_document(
+        const std::filesystem::path& path,
+        runtime::json::LoadResult document) {
+        if (editing()) {
+            ProjectLoadResult result;
+            result.error = make_session_load_error(
+                path,
+                "cannot open a project while an edit transaction is active");
+            return result;
+        }
+        if (!document) {
+            ProjectLoadResult result;
+            result.error = std::move(document.error);
+            return result;
+        }
+        ProjectLoadResult attempted = load_project(*document.document);
+        if (!attempted) {
+            return attempted;
+        }
+
+        PreviewState initial;
+        initial.animation_name = attempted.project->editor_metadata.active_animation;
+        initial.skin_names = attempted.project->editor_metadata.preview_skins;
+        initial.slot_overrides.resize(attempted.skeleton_data->slots().size());
+        PreviewController next_preview;
+        std::string preview_error;
+        if (!next_preview.bind(
+                attempted.skeleton_data, std::move(initial), false, &preview_error)) {
+            ProjectLoadResult failure;
+            failure.error = make_session_load_error(path, std::move(preview_error));
+            return failure;
+        }
+
+        load = attempted;
+        load.project = std::make_shared<ProjectData>(*attempted.project);
+        preview = std::move(next_preview);
+        undo_entries.clear();
+        redo_entries.clear();
+        saved_serialized_project = serialize_project(*load.project);
+        project_file_text = std::move(document.document->source_text);
+        project_dirty = false;
+        ++project_revision;
+        ++runtime_revision;
+        ++preview_revision;
+        return attempted;
     }
 };
 
@@ -1829,44 +1889,13 @@ bool EditorSession::close() {
 }
 
 ProjectLoadResult EditorSession::open(const std::filesystem::path& path) {
-    if (impl_->editing()) {
-        ProjectLoadResult result;
-        result.error = make_session_load_error(
-            path,
-            "cannot open a project while an edit transaction is active");
-        return result;
-    }
+    return impl_->open_document(path, runtime::json::load_document(path));
+}
 
-    std::string file_text;
-    ProjectLoadResult attempted = load_project_file(path, &file_text);
-    if (!attempted) {
-        return attempted;
-    }
-
-    PreviewState initial;
-    initial.animation_name = attempted.project->editor_metadata.active_animation;
-    initial.skin_names = attempted.project->editor_metadata.preview_skins;
-    initial.slot_overrides.resize(attempted.skeleton_data->slots().size());
-    PreviewController next_preview;
-    std::string preview_error;
-    if (!next_preview.bind(attempted.skeleton_data, std::move(initial), false, &preview_error)) {
-        ProjectLoadResult failure;
-        failure.error = make_session_load_error(path, std::move(preview_error));
-        return failure;
-    }
-
-    impl_->load = attempted;
-    impl_->load.project = std::make_shared<ProjectData>(*attempted.project);
-    impl_->preview = std::move(next_preview);
-    impl_->undo_entries.clear();
-    impl_->redo_entries.clear();
-    impl_->saved_serialized_project = serialize_project(*impl_->load.project);
-    impl_->project_file_text = std::move(file_text);
-    impl_->project_dirty = false;
-    ++impl_->project_revision;
-    ++impl_->runtime_revision;
-    ++impl_->preview_revision;
-    return attempted;
+ProjectLoadResult EditorSession::open_text(
+    const std::filesystem::path& path,
+    std::string text) {
+    return impl_->open_document(path, runtime::json::parse_document(text, path));
 }
 
 ProjectLoadResult EditorSession::reload() {
@@ -2038,7 +2067,7 @@ SessionResult EditorSession::adopt_runtime_sources() {
     impl_->load.base_skeleton_document = next_document;
     impl_->load.atlas_data = std::move(next_atlas_data);
     impl_->load.skeleton_data = runtime_result.skeleton_data;
-    impl_->preview = std::move(next_preview);
+    impl_->replace_preview(std::move(next_preview));
     impl_->update_dirty();
     // Adoption replaces runtime SOURCES, never the authored project, so
     // project_revision does not move. History snapshots hold ProjectData only and
@@ -2046,6 +2075,112 @@ SessionResult EditorSession::adopt_runtime_sources() {
     ++impl_->runtime_revision;
     ++impl_->preview_revision;
     return SessionResult{true, std::nullopt};
+}
+
+namespace {
+
+/// The files themselves, because a save may write the paths to them differently.
+std::vector<std::filesystem::path> runtime_asset_files(const ProjectData& project) {
+    std::vector<std::filesystem::path> files = project.resolved_atlas_paths();
+    files.push_back(project.resolved_skeleton_path());
+    for (std::filesystem::path& file : files) {
+        std::error_code error;
+        if (auto real = std::filesystem::weakly_canonical(file, error); !error) {
+            file = std::move(real);
+        }
+    }
+    return files;
+}
+
+} // namespace
+
+SessionResult EditorSession::adopt_project_text(
+    std::string_view text,
+    EditDescriptor descriptor,
+    bool exact) {
+    const auto refused = [](SessionErrorCode code,
+                            std::string message,
+                            std::optional<runtime::json::LoadError> detail = std::nullopt) {
+        return SessionResult{
+            false, Impl::make_error(code, std::move(message), std::move(detail))};
+    };
+    if (!impl_->loaded()) {
+        return refused(SessionErrorCode::NoProject, "No editor project is open.");
+    }
+    if (impl_->editing()) {
+        return refused(
+            SessionErrorCode::TransactionAlreadyActive,
+            "Cannot adopt a project text while an edit transaction is active.");
+    }
+
+    const ProjectData& current = *impl_->load.project;
+    const runtime::json::LoadResult document =
+        runtime::json::parse_document(text, current.source_path);
+    if (!document) {
+        return refused(
+            SessionErrorCode::InvalidTransaction,
+            "The project text is not valid JSON.",
+            document.error);
+    }
+    Impl::HistoryEntry entry;
+    ProjectData& project = entry.after.project;
+    if (auto error = project_detail::parse_project_document(*document.document, &project)) {
+        return refused(
+            SessionErrorCode::InvalidTransaction,
+            "The project text is not a valid project.",
+            std::move(error));
+    }
+    if (runtime_asset_files(project) != runtime_asset_files(current)) {
+        return refused(
+            SessionErrorCode::InvalidTransaction,
+            "The project text names other runtime assets.");
+    }
+    ProjectSaveError save_error;
+    if (!project_detail::validate_project_for_save(project, &save_error)) {
+        return refused(SessionErrorCode::InvalidTransaction, std::move(save_error.message));
+    }
+    entry.after.serialized_project = serialize_project(project);
+    if (exact && entry.after.serialized_project != text) {
+        return refused(
+            SessionErrorCode::TextNotCanonical,
+            "This build of Marrow writes the project text differently.");
+    }
+
+    entry.before = impl_->capture_history();
+    entry.after.preview_state = entry.before.preview_state;
+    if (Impl::projects_equal(entry.before, entry.after)) {
+        return {};
+    }
+    entry.descriptor = std::move(descriptor);
+    if (entry.descriptor.label.empty()) {
+        entry.descriptor.label = "Edit project";
+    }
+    entry.descriptor.allow_merge = false;
+    entry.descriptor.impacts =
+        EditImpact::Project | EditImpact::Runtime | EditImpact::Preview;
+    // Not `commit`: it extends durations and synchronizes loops, which refuses a text
+    // that already went through both.
+    SessionResult result = impl_->apply_history(entry, false);
+    if (!result) {
+        if (result.error->code == SessionErrorCode::RuntimeBuildFailed) {
+            result.error->message = "The project text did not produce valid runtime data.";
+        }
+        return result;
+    }
+    entry.after.preview_state = impl_->preview.state();
+    impl_->push_history(std::move(entry));
+    return result;
+}
+
+void EditorSession::note_project_file_text(std::string text) {
+    impl_->saved_serialized_project.clear();
+    ProjectData project;
+    const runtime::json::LoadResult document = runtime::json::parse_document(text);
+    if (document && !project_detail::parse_project_document(*document.document, &project)) {
+        impl_->saved_serialized_project = serialize_project(project);
+    }
+    impl_->project_file_text = std::move(text);
+    impl_->update_dirty();
 }
 
 ProjectSaveResult EditorSession::save(
@@ -2757,6 +2892,13 @@ runtime::AnimationState* EditorSession::mutable_preview_animation_state() noexce
     return impl_->preview.mutable_animation_state();
 }
 
+void EditorSession::keep_replaced_runtime(bool keep) {
+    impl_->replaced_previews.reset();
+    if (keep) {
+        impl_->replaced_previews.emplace();
+    }
+}
+
 bool EditorSession::sync_preview_state(const PreviewState& state) {
     if (!impl_->loaded() || impl_->active_transaction.has_value()) {
         return false;
@@ -2889,7 +3031,7 @@ SessionResult EditorSession::rebuild_runtime_without_history() {
     next_preview.restore_transient_state(previous_preview);
 
     impl_->load.skeleton_data = runtime_result.skeleton_data;
-    impl_->preview = std::move(next_preview);
+    impl_->replace_preview(std::move(next_preview));
     impl_->update_dirty();
     ++impl_->runtime_revision;
     ++impl_->preview_revision;

@@ -276,11 +276,11 @@ void begin_session_intent(
 void resolve_dirty_intent(ShellState* state, DirtyIntentResponse response);
 
 /**
- * @brief Re-evaluates an `AwaitingSave` intent. Called by the modal every frame.
+ * @brief Carries the intent out once the awaited save is done, and brings the prompt back when
+ * the save did not happen. Called by the modal every frame.
  *
- * Exported so a UI-free test can drive the same evaluation the frame does: the
- * transition out of `AwaitingSave` is the one MAR-182 state change that a
- * headless case cannot otherwise observe.
+ * While the prompt is open only its answer counts, even if nothing is unsaved any more: an undo
+ * makes the session clean as well, and what was undone would end with the editor.
  */
 void tick_dirty_intent(ShellState* state);
 

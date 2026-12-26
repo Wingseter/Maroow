@@ -130,6 +130,59 @@ bool key_changed(const KeyChange& key) {
 
 } // namespace
 
+std::string transform_channel_name(TransformTimelineChannel channel) {
+    switch (channel) {
+    case TransformTimelineChannel::Rotate: return "rotate";
+    case TransformTimelineChannel::Translate: return "translate";
+    case TransformTimelineChannel::Scale: return "scale";
+    case TransformTimelineChannel::Shear: return "shear";
+    }
+    return "rotate";
+}
+
+std::string timeline_key_kind_name(TimelineKeyKind kind) {
+    switch (kind) {
+    case TimelineKeyKind::Transform: return "transform";
+    case TimelineKeyKind::Deform: return "deform";
+    case TimelineKeyKind::DrawOrder: return "draw_order";
+    case TimelineKeyKind::Event: return "event";
+    case TimelineKeyKind::SlotColor: return "slot_color";
+    case TimelineKeyKind::SlotAttachment: return "slot_attachment";
+    case TimelineKeyKind::Inherit: return "inherit";
+    }
+    return "transform";
+}
+
+json::Value timeline_key_selector_value(const TimelineKeySelector& selector) {
+    json::Value::Object key{
+        {"kind", string_value(timeline_key_kind_name(selector.kind))},
+        {"animation", string_value(selector.animation_name)},
+        {"time", timeline_time_value(selector.time)}};
+    switch (selector.kind) {
+    case TimelineKeyKind::Transform:
+        key.emplace("bone", string_value(selector.bone_name));
+        key.emplace("channel", string_value(transform_channel_name(selector.transform_channel)));
+        break;
+    case TimelineKeyKind::Inherit:
+        key.emplace("bone", string_value(selector.bone_name));
+        break;
+    case TimelineKeyKind::Deform:
+        key.emplace("slot", string_value(selector.slot_name));
+        key.emplace("attachment", string_value(selector.attachment_name));
+        break;
+    case TimelineKeyKind::SlotColor:
+    case TimelineKeyKind::SlotAttachment:
+        key.emplace("slot", string_value(selector.slot_name));
+        break;
+    case TimelineKeyKind::Event:
+        key.emplace("ordinal", number_value(selector.same_time_ordinal));
+        break;
+    case TimelineKeyKind::DrawOrder:
+        break;
+    }
+    return object_value(std::move(key));
+}
+
 json::Value timeline_interpolation_value(const runtime::Interpolation& interpolation) {
     switch (interpolation.kind()) {
     case runtime::InterpolationKind::Linear:

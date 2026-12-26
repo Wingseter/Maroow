@@ -507,6 +507,7 @@ add_library(marrow_editor STATIC
     src/editor/project.cpp
     src/editor/project_io.cpp
     src/editor/project_backup.cpp
+    src/editor/project_live.cpp
     src/editor/project_lock.cpp
     src/editor/project_parse.cpp
     src/editor/project_runtime.cpp
@@ -562,6 +563,7 @@ add_executable(marrow
     src/cli/command_line.cpp
     src/cli/commands.cpp
     src/cli/render.cpp
+    src/cli/undo_store.cpp
 )
 
 target_include_directories(marrow PRIVATE
@@ -942,6 +944,8 @@ add_library(marrow_editor_shell_core STATIC
     src/editor/shell_core.cpp
     src/editor/shell_gesture_lifecycle.cpp
     src/editor/shell_file_paths.cpp
+    src/editor/shell_live_project.cpp
+    src/editor/shell_person_input.cpp
     src/editor/shell_preferences.cpp
     src/editor/shell_recent_projects.cpp
     src/editor/shell_preview.cpp
@@ -1030,6 +1034,9 @@ if(BUILD_TESTING)
         MARROW_ENABLE_HEADLESS_SMOKE=1)
     target_link_libraries(marrow_editor_shell_smoke PRIVATE marrow_editor_shell_core)
     list(APPEND MARROW_SHELL_HOST_TARGETS marrow_editor_shell_smoke)
+
+    add_executable(marrow_live_host src/tests/live_host.cpp)
+    target_link_libraries(marrow_live_host PRIVATE marrow_editor_shell_core)
 
     add_executable(marrow_shell_lifecycle_tests src/tests/shell_lifecycle_tests.cpp)
     target_link_libraries(marrow_shell_lifecycle_tests PRIVATE marrow_editor_shell_core)
@@ -1523,6 +1530,17 @@ if(BUILD_TESTING)
         TIMEOUT 60
     )
 
+    add_executable(marrow_project_live_tests
+        src/tests/project_live_tests.cpp
+    )
+    target_link_libraries(marrow_project_live_tests PRIVATE marrow_editor)
+    add_test(NAME marrow.project_live COMMAND marrow_project_live_tests)
+    set_tests_properties(marrow.project_live PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        LABELS "editor;agent;unit;noninteractive"
+        TIMEOUT 60
+    )
+
     add_test(
         NAME marrow.cli
         COMMAND ${Python3_EXECUTABLE}
@@ -1532,6 +1550,30 @@ if(BUILD_TESTING)
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         LABELS "editor;agent;cli;smoke;noninteractive"
         TIMEOUT 120
+    )
+
+    add_test(
+        NAME marrow.live
+        COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tools/tests/test_marrow_live.py
+                $<TARGET_FILE:marrow> $<TARGET_FILE:marrow_live_host>
+    )
+    add_test(
+        NAME marrow.editor_disk_changes
+        COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tools/tests/test_editor_disk_changes.py
+                $<TARGET_FILE:marrow> $<TARGET_FILE:marrow_live_host>
+    )
+    add_test(
+        NAME marrow.editor_text_fields
+        COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tools/tests/test_editor_text_fields.py
+                $<TARGET_FILE:marrow> $<TARGET_FILE:marrow_live_host>
+    )
+    set_tests_properties(marrow.live marrow.editor_disk_changes marrow.editor_text_fields PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        LABELS "editor;agent;cli;smoke;noninteractive"
+        TIMEOUT 180
     )
 
     # MAR-189. Built since MAR-176 and never run by CTest, so MAR-188's whole

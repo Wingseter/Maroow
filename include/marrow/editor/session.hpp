@@ -98,6 +98,8 @@ enum class SessionErrorCode {
     HistoryEmpty,
     RuntimeBuildFailed,
     PreviewUpdateFailed,
+    /// @brief A project text differs from what this build writes for the same project.
+    TextNotCanonical,
 };
 
 struct SessionError {
@@ -191,6 +193,13 @@ public:
      */
     ProjectLoadResult open(const std::filesystem::path& path);
     /**
+     * @brief Opens a project from `text`, as `open` would if the file at `path` held it.
+     *
+     * The file is not read and need not exist. Its directory is where the project's
+     * relative references start.
+     */
+    ProjectLoadResult open_text(const std::filesystem::path& path, std::string text);
+    /**
      * @brief Reloads the currently opened project from its source path.
      * @return The attempted load result. A failed reload leaves current state unchanged.
      */
@@ -213,6 +222,26 @@ public:
      *         fails to rebind.
      */
     SessionResult adopt_runtime_sources();
+    /**
+     * @brief Replaces the project by the one `text` describes, as one undo step.
+     *
+     * Assets, preview state and playback stay as they are. The text must name the same
+     * skeleton and atlases; it is taken as a finished project, so nothing is extended or
+     * synchronized on the way in. A failure leaves the session unchanged.
+     *
+     * @param exact Refuse with `TextNotCanonical` a text that this build would write
+     *        differently, so that nothing another build put there is lost silently.
+     * @return `changed` false, and no undo step, when the project already is that one.
+     */
+    SessionResult adopt_project_text(
+        std::string_view text,
+        EditDescriptor descriptor,
+        bool exact);
+    /**
+     * @brief Records that the project file holds `text` now, though this session did not
+     *        write it. The project itself is not touched; `dirty()` compares with `text`.
+     */
+    void note_project_file_text(std::string text);
     /**
      * @brief Saves the project, using its source path when `path` is empty.
      *
@@ -460,6 +489,7 @@ private:
         EditDescriptor descriptor,
         bool runtime_is_current);
     SessionResult rebuild_runtime_without_history();
+    void keep_replaced_runtime(bool keep);
 
     friend class EditorSessionShellBinding;
 };

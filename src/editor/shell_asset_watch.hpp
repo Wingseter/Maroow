@@ -30,6 +30,9 @@ std::vector<std::filesystem::path> current_runtime_asset_paths(
     const ShellState& state);
 void reset_runtime_asset_watch(ShellState* state);
 bool reload_runtime_source_assets(ShellState* state);
+/// @brief Whether the rig files are others than those the project was loaded with.
+bool runtime_assets_changed(const ShellState* state);
+/// @brief Reloads the rig when its files changed.
 RuntimeAssetPollOutcome poll_runtime_asset_changes(ShellState* state);
 void materialize_temp_project_runtime_assets(
     const ShellState& state,

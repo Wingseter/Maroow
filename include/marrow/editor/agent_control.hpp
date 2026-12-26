@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,9 @@ struct AgentActivityEntry {
     bool mutating{false};
     bool requires_review{false};
     std::string message;
+    /// Where the edit can be seen; empty when that is not known.
+    std::string focus_animation;
+    std::optional<double> focus_time;
 };
 
 /**

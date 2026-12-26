@@ -111,15 +111,32 @@ BackupResult write_backup(
 
 } // namespace
 
+bool real_directory(const std::filesystem::path& path) {
+    std::error_code ignored;
+    return std::filesystem::symlink_status(path, ignored).type() ==
+        std::filesystem::file_type::directory;
+}
+
+std::string make_real_directory(const std::filesystem::path& path) {
+    std::error_code error;
+    std::filesystem::create_directory(path, error);
+    if (real_directory(path)) {
+        return {};
+    }
+    std::error_code ignored;
+    return std::filesystem::exists(std::filesystem::symlink_status(path, ignored))
+        ? path.string() + " is a link or a file, and marrow needs a directory of its own there"
+        : "failed to create " + path.string() + ": " + error.message();
+}
+
 std::string create_backup_directory(
     const std::filesystem::path& project_path,
     std::filesystem::path* directory_out) {
     *directory_out = project_path.parent_path() / kBackupDirectoryName;
-    std::error_code error;
-    std::filesystem::create_directory(*directory_out, error);
-    if (error) {
-        return "failed to create " + directory_out->string() + ": " + error.message();
+    if (std::string problem = make_real_directory(*directory_out); !problem.empty()) {
+        return problem;
     }
+    std::error_code error;
     const std::filesystem::path ignore_file = *directory_out / ".gitignore";
     if (std::filesystem::exists(ignore_file, error)) {
         return {};

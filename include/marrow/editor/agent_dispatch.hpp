@@ -67,6 +67,11 @@ public:
         AgentCommandContext& context,
         const runtime::json::Value& cmd);
     static runtime::json::Value result_to_json(AgentDispatchResult result);
+    /**
+     * @brief Adds an entry to the activity log, as `dispatch` does for every command.
+     * @return The id the entry got; the one it came with is ignored.
+     */
+    static std::uint64_t record_activity(AgentControlState& control, AgentActivityEntry entry);
 };
 
 /** Returns the metadata used by both dispatch and `operations.list`. */

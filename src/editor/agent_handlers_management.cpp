@@ -134,6 +134,17 @@ AgentDispatchResult save_directly(
     }
     const std::string& expected = session.project_file_text();
     if (is_same_file(target, source) && !expected.empty() && replaced != expected) {
+        EditorSession other;
+        if (replaced.has_value()) {
+            if (const auto opened = other.open_text(source, *replaced); !opened) {
+                // Reading again does not help: an open editor keeps showing its own version.
+                return refuse(
+                    "Another program changed " + name + ", and it cannot be opened now. Nothing "
+                    "was written, and no edit can be saved until a person repairs it. " +
+                        opened.error->format(),
+                    "project_open_failed");
+            }
+        }
         return refuse(
             name + " changed on disk after it was loaded. Nothing was written.",
             "project_changed_on_disk");

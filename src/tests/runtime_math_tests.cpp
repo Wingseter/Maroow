@@ -2808,6 +2808,26 @@ void test_physics_stepping(TestContext& context) {
         kPhysicsWorldTolerance);
 }
 
+void test_path_distance_sampling(TestContext& context) {
+    std::vector<marrow::runtime::PathDistanceSample> samples;
+    for (const float distance : {0.0f, 1.0f, 2.0f, 3.0f}) {
+        marrow::runtime::PathDistanceSample sample;
+        sample.distance = distance;
+        sample.point.x = distance * 10.0f;
+        samples.push_back(sample);
+    }
+    // What is read behind the end is then no accident.
+    samples.pop_back();
+    const auto x_at = [&](float distance) {
+        return marrow::runtime::detail::sample_path_distance(samples, distance).point.x;
+    };
+    context.expect(x_at(0.5f) == 5.0f, "a distance between two samples");
+    context.expect(x_at(-1.0f) == 0.0f && x_at(9.0f) == 20.0f, "distances outside of the path");
+    context.expect(
+        x_at(std::numeric_limits<float>::quiet_NaN()) == 20.0f,
+        "a distance that is not a number should give the end of the path");
+}
+
 void test_skeleton_bounds_queries(TestContext& context) {
     Skeleton skeleton(make_bounds_test_data());
     SkeletonBounds bounds;
@@ -5125,6 +5145,7 @@ int main() {
         test_constraint_dirty_skip_re_evaluates_only_affected_constraints);
     failures += run_test("IK Solving", test_ik_cases);
     failures += run_test("Physics Stepping", test_physics_stepping);
+    failures += run_test("Path Distance Sampling", test_path_distance_sampling);
     failures += run_test("SkeletonBounds Queries", test_skeleton_bounds_queries);
     failures += run_test("Custom Allocator Lifecycle", test_custom_allocator_lifecycle);
     failures += run_test("AnimationState Snapshot Restore", test_animation_state_snapshot_restore);

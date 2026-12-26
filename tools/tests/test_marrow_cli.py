@@ -22,6 +22,8 @@ if os.name == "posix":
 FIXTURES = Path(__file__).resolve().parents[2] / "assets" / "fixtures"
 PLAYER_IDLE = ("player_idle.marrow", "player_idle.mskl", "player_idle.matl", "player_fixture.png")
 SPINE_KEY = ("animation=idle", "bone=spine", "channel=rotate")
+NOT_IN_MARROW = (
+    "redo", "agent.permissions.describe", "agent.pause", "agent.resume", "agent.terminate")
 MARROW = ""
 
 
@@ -110,10 +112,13 @@ class MarrowCliTests(CliTestCase):
         operations = self.result("operations.list", self.project)["scene_delta"]
         self.assertIn("set_transform", [operation["name"] for operation in operations])
         for operation in operations:
+            name = operation["name"]
+            expected = "edit" if operation["mutating"] else "read"
             self.assertEqual(
-                listed.get(operation["name"]), "edit" if operation["mutating"] else "read",
-                operation["name"])
-        self.assertIn("Close the project in the Marrow editor before editing it here", text)
+                listed.get(name), None if name in NOT_IN_MARROW else expected, name)
+        self.assertEqual(listed["editor.describe"], "read")
+        self.assertEqual(text.count("\n  undo "), 1)
+        self.assertIn("With the editor open: marrow works on what the editor holds", text)
 
     def test_help_describes_one_command(self):
         help_value = self.result("help", "set_transform")
@@ -123,7 +128,7 @@ class MarrowCliTests(CliTestCase):
         self.assertIs(help_value["mutating"], True)
         self.assertIn("angle", help_value["args"]["properties"])
         self.assertIn("channel", help_value["args"]["properties"])
-        for command in ("run", "render"):
+        for command in ("run", "undo", "render", "editor.describe"):
             self.assertEqual(set(self.result("help", command)), set(help_value))
         self.assert_refused("unknown_operation", "help", "nope", exit_code=2)
 
@@ -199,11 +204,8 @@ class MarrowCliTests(CliTestCase):
                 ("timeline.describe", self.project, "--args", "{}", "animation=idle"),
                 ("scene.describe", self.project, "--verbose"),
                 ("scene.describe", self.project, "--dry-run"),
-                ("scene.describe", self.project, "--lock-wait", "1"),
-                ("set_transform", self.project, "--dry-run", "--lock-wait", "1"),
                 ("set_transform", self.project, "--lock-wait", "-1"),
                 ("set_transform", self.project, "--lock-wait", "86401"),
-                ("import.spine_json", self.project, "--lock-wait", "1"),
                 ("save", self.project, "--dry-run"),
                 ("run", self.project, "missing.json"),
                 ("run", self.project, "."),
@@ -240,11 +242,11 @@ class MarrowCliTests(CliTestCase):
         self.assertLessEqual(len(line), 126)
         self.assertTrue(line[len(caret) - 1:].startswith('x"spine"'), message)
 
-    def test_session_controls_need_an_editor(self):
-        for operation in ("agent.pause", "agent.resume", "agent.terminate", "undo", "redo"):
+    def test_what_is_left_to_the_person(self):
+        for operation in NOT_IN_MARROW:
             with self.subTest(operation=operation):
-                self.assert_refused(
-                    "needs_running_editor", operation, self.project, exit_code=1)
+                self.assert_refused("unsupported", operation, self.project, exit_code=1)
+                self.assert_refused("unsupported", "help", operation, exit_code=1)
 
     def test_dry_run_writes_nothing(self):
         before = self.tree()
@@ -512,10 +514,10 @@ class MarrowCliTests(CliTestCase):
     def test_a_new_key_is_not_before_zero(self):
         operations = self.result("operations.list", self.project)["scene_delta"]
         limits = {}
-        for operation in operations:
-            time_ = self.result("help", operation["name"])["args"]["properties"].get("time")
+        for name in {operation["name"] for operation in operations}.difference(NOT_IN_MARROW):
+            time_ = self.result("help", name)["args"]["properties"].get("time")
             if time_ is not None:
-                limits[operation["name"]] = time_.get("minimum")
+                limits[name] = time_.get("minimum")
         self.assertEqual(len(limits), 14)
         for name, minimum in limits.items():
             self.assertEqual(minimum, None if name.startswith("remove_") else 0, name)
@@ -592,9 +594,6 @@ class MarrowCliTests(CliTestCase):
         self.assertEqual(len(files), 4)
         for name in files:
             self.assertGreater(Path(name).stat().st_size, 0)
-        self.assertEqual(
-            self.result("agent.permissions.describe", self.project)
-            ["scene_delta"]["review_required_for_file_writes"], False)
 
     def test_imports_write_nothing(self):
         for name in ("spine_import_sample.json", "spine_import_sample.atlas",
@@ -630,6 +629,161 @@ class MarrowCliTests(CliTestCase):
         self.assert_refused("lock_failed", "set_transform", self.project, *SPINE_KEY,
                             "time=0.25", "angle=40", exit_code=1)
         self.assertEqual(self.tree(), before)
+
+
+class MarrowUndoTests(CliTestCase):
+    def setUp(self):
+        super().setUp()
+        self.store = self.directory / ".marrow-backups" / "player_idle.marrow.undo"
+
+    def edit(self, angle, time=0.25):
+        return self.result(
+            "set_transform", self.project, *SPINE_KEY, f"time={time}", f"angle={angle}")
+
+    def undo(self, *arguments):
+        result = self.result("undo", self.project, *arguments)
+        self.assertEqual((result["op"], result["mutating"]), ("undo", True))
+        return result
+
+    def nothing_to_undo(self):
+        """Checks that `undo` is refused and leaves everything as it is."""
+        before = self.tree()
+        message = self.assert_refused(
+            "nothing_to_undo", "undo", self.project, exit_code=1)["message"]
+        self.assertEqual(self.tree(), before)
+        return message
+
+    def text(self):
+        return self.project.read_bytes()
+
+    def entries(self):
+        return sorted(self.store.iterdir()) if self.store.exists() else []
+
+    def test_undo_goes_back_edit_by_edit(self):
+        self.result("save", self.project)
+        self.assertIn("keeps no edit", self.nothing_to_undo())
+        texts = [self.text()]
+        for angle in (1, 2, 3):
+            self.edit(angle)
+            texts.append(self.text())
+        for angle in (3, 2, 1):
+            result = self.undo()
+            self.assertEqual(Path(result["saved"]["backup"]).read_bytes(), texts.pop())
+            self.assertEqual(self.text(), texts[-1])
+            self.assertIs(result["scene_delta"]["project_changed"], True)
+            key, = result["scene_delta"]["changes"]["keys"]
+            self.assertEqual(key["before"]["angle"], angle)
+            self.assertEqual(
+                key["after"] and key["after"]["angle"], angle - 1 if angle > 1 else None)
+        self.assertEqual(self.added_angles(), {})
+        self.nothing_to_undo()
+
+    def test_the_first_edit_of_a_project_written_by_hand(self):
+        described = ("timeline.keys", self.project, "animation=idle")
+        before = self.result(*described)["scene_delta"]
+        self.edit(1)
+        self.undo()
+        self.assertEqual(self.result(*described)["scene_delta"], before)
+        self.nothing_to_undo()
+
+    def test_undo_takes_a_whole_run_back(self):
+        self.result("run", self.project, self.write_commands(
+            [rotate(index, index / 10) for index in (1, 2, 3, 4, 6)]))
+        self.assertEqual(self.undo()["scene_delta"]["changes"]["key_count"], 5)
+        self.assertEqual(self.added_angles(), {})
+
+    def test_dry_run_of_undo(self):
+        self.edit(1)
+        before = self.tree()
+        checked = self.undo("--dry-run")
+        self.assertNotIn("saved", checked)
+        self.assertIs(checked["scene_delta"]["dry_run"], True)
+        self.assertEqual(self.tree(), before)
+        done = self.undo()
+        self.assertEqual(checked["scene_delta"]["changes"], done["scene_delta"]["changes"])
+
+    def test_undo_takes_back_no_change_of_others(self):
+        original = self.text()
+        self.edit(1)
+        edited = self.text()
+        self.project.write_bytes(original)
+        self.assertIn("Somebody changed it", self.nothing_to_undo())
+        self.project.write_bytes(edited)
+        self.undo()
+        self.assertEqual(self.added_angles(), {})
+
+    def test_undo_does_not_cross_a_change_of_others(self):
+        self.edit(1)
+        self.edit(2)
+        between = self.text().replace(b'"angle": 2', b'"angle": 3')
+        self.project.write_bytes(between)
+        self.edit(4)
+        self.undo()
+        self.assertEqual(self.text(), between)
+        self.assertIn("keeps no edit", self.nothing_to_undo())
+
+    def assert_undone_twice(self):
+        described = ("timeline.keys", self.project, "animation=idle")
+        before = self.result(*described)["scene_delta"]
+        self.edit(1)
+        self.edit(2)
+        self.undo()
+        self.assertEqual(self.added_angles(), {0.25: 1})
+        self.undo()
+        self.assertEqual(self.result(*described)["scene_delta"], before)
+        self.nothing_to_undo()
+
+    def test_undo_when_a_save_writes_the_asset_paths_differently(self):
+        text = self.project.read_text(encoding="utf-8")
+        self.project.write_text(
+            text.replace('"player_idle.m', '"./player_idle.m'), encoding="utf-8")
+        self.assert_undone_twice()
+
+        folder = self.directory / "hero"
+        folder.mkdir()
+        self.project = folder / "player_idle.marrow"
+        self.project.write_text(
+            text.replace('"player_idle.m', '"../player_idle.m'), encoding="utf-8")
+        self.store = folder / ".marrow-backups" / "player_idle.marrow.undo"
+        self.assert_undone_twice()
+
+    def test_the_last_twenty_edits_are_kept(self):
+        for angle in range(1, 23):
+            self.edit(angle)
+            self.assertLessEqual(len(self.entries()), 20)
+        for angle in range(21, 1, -1):
+            self.undo()
+        self.assertEqual(self.added_angles(), {0.25: 2})
+        self.nothing_to_undo()
+
+    def test_only_edits_that_took_effect_are_kept(self):
+        self.edit(1)
+        kept = self.entries()
+        self.assertEqual(len(kept), 1)
+        self.edit(1)
+        self.result(
+            "set_transform", self.project, *SPINE_KEY, "time=0.25", "angle=2", "--dry-run")
+        self.assert_refused("not_found", "run", self.project, "-", exit_code=1,
+                            stdin=json.dumps([rotate(2), rotate(3, bone="nope")]))
+        self.assertEqual(self.entries(), kept)
+        self.undo()
+        self.assertEqual(self.entries(), [])
+
+    def test_other_files_in_the_store_stay(self):
+        self.edit(1)
+        token = self.entries()[0].name.split(".")[1]
+        others = {self.store / name: name.encode() for name in (
+            "notes.txt", "notes.json", f"01.{token}.json", f"9.{token}.json.bak", "9.x.json")}
+        for path, content in others.items():
+            path.write_bytes(content)
+        (self.store / f"8.{token}.json").mkdir()
+        self.undo()
+        self.edit(2)
+        self.project.write_bytes(self.text() + b"\n")
+        self.edit(3)
+        for path, content in others.items():
+            self.assertEqual(path.read_bytes(), content)
+        self.assertTrue((self.store / f"8.{token}.json").is_dir())
 
 
 @unittest.skipUnless(os.name == "posix", "uses POSIX file locks, links, modes and limits")
@@ -684,6 +838,49 @@ class PosixTests(CliTestCase):
         self.assertTrue(link.is_symlink())
         self.assertEqual(list(elsewhere.iterdir()), [link])
         self.assertEqual(self.added_angles(), {0.25: 40})
+
+    def test_undo_keeps_nothing_behind_a_link(self):
+        edit = ("set_transform", self.project, *self.EDIT)
+        self.result(*edit, "angle=1")
+        store = self.directory / ".marrow-backups" / "player_idle.marrow.undo"
+        elsewhere = self.directory / "elsewhere"
+        store.rename(elsewhere)
+        store.symlink_to(elsewhere)
+        before = {path: path.read_bytes() for path in elsewhere.iterdir()}
+        self.assertEqual(len(before), 1)
+        self.assert_refused("nothing_to_undo", "undo", self.project, exit_code=1)
+        self.result(*edit, "angle=2")
+        self.assertEqual({path: path.read_bytes() for path in elsewhere.iterdir()}, before)
+
+        # The kept texts are as private as the project.
+        store.unlink()
+        self.project.chmod(0o600)
+        self.result(*edit, "angle=3")
+        entry, = store.iterdir()
+        self.assertEqual(entry.stat().st_mode & 0o777, 0o600)
+
+    def test_undo_with_a_linked_rig(self):
+        shared = self.directory / "shared"
+        shared.mkdir()
+        for name in ("player_idle.mskl", "player_idle.matl", "player_fixture.png"):
+            (self.directory / name).rename(shared / name)
+            (self.directory / name).symlink_to(Path("shared") / name)
+        self.result("set_transform", self.project, *self.EDIT, "angle=1")
+        self.result("undo", self.project)
+        self.assertEqual(self.added_angles(), {})
+
+    def test_nothing_is_written_behind_a_linked_backup_directory(self):
+        elsewhere = self.directory / "elsewhere"
+        elsewhere.mkdir()
+        (self.directory / ".marrow-backups").symlink_to(elsewhere)
+        before = self.tree()
+        self.result("bones.list", self.project)
+        for command in ("set_transform", *self.EDIT, "angle=1"), ("save",), ("undo",):
+            with self.subTest(command=command[0]):
+                refused = self.assert_refused(
+                    "lock_failed", command[0], self.project, *command[1:], exit_code=1)
+                self.assertIn(".marrow-backups is a link", refused["message"])
+        self.assertEqual(self.tree(), before)
 
     def limited(self, size):
         """Options that make a write fail beyond `size` bytes in one file, as a full disk does."""
@@ -1079,7 +1276,7 @@ class MarrowRenderTests(CliTestCase):
         before = {path: path.stat().st_mtime_ns for path in self.directory.rglob("*")}
         idle = "animation=idle"
         for arguments in (
-                ("tims=[0]",), ("dry_run=true",), ("--dry-run",), ("--lock-wait", "1"),
+                ("tims=[0]",), ("dry_run=true",), ("--dry-run",),
                 (idle, "times=[]"), (idle, "times=0.5"), (idle, 'times=["0"]'),
                 (idle, f"times={[0] * 65}"), (idle, "times=[-0.1]"), ("animation=12",),
                 ("size=63",), ("size=2049",), ("size=100.5",), ("size=big",), ("skins=mage",),

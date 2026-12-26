@@ -1670,6 +1670,27 @@ void a_file_somebody_else_wrote_is_not_replaced(TestSuite& suite) {
     suite.expect(bundle.tree() == before, "a deleted project is not brought back");
 }
 
+void a_linked_backup_directory_is_left_alone(TestSuite& suite) {
+    const Bundle bundle;
+    const fs::path elsewhere = bundle.root() / "elsewhere";
+    fs::create_directory(elsewhere);
+    for (int number = 1; number <= 30; ++number) {
+        std::string digits = std::to_string(number);
+        digits.insert(0U, 6U - digits.size(), '0');
+        std::ofstream(elsewhere / ("player_idle." + digits + ".old.user.marrow")) << number;
+    }
+    std::error_code error;
+    fs::create_directory_symlink(elsewhere, bundle.directory() / ".marrow-backups", error);
+    if (error) {
+        return;
+    }
+    DirectAgent agent(suite, bundle.project());
+    agent.rotate_spine(40.0);
+    const auto before = bundle.tree();
+    agent.refused("save", {}, "backup_failed");
+    suite.expect(bundle.tree() == before, "nothing is written or deleted behind the link");
+}
+
 void a_file_written_during_the_save_is_not_replaced(TestSuite& suite) {
     const Bundle bundle;
     DirectAgent agent(suite, bundle.project());
@@ -1987,6 +2008,9 @@ int main() {
     });
     suite.run("a file somebody else wrote is not replaced", [&] {
         a_file_somebody_else_wrote_is_not_replaced(suite);
+    });
+    suite.run("a linked backup directory is left alone", [&] {
+        a_linked_backup_directory_is_left_alone(suite);
     });
     suite.run("a file written during the save is not replaced", [&] {
         a_file_written_during_the_save_is_not_replaced(suite);

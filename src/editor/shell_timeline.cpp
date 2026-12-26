@@ -2682,28 +2682,7 @@ void draw_timeline_window(
             state->timeline_playing,
             animation == nullptr || state->shell_mode == ShellMode::Parameter)) {
         if (animation != nullptr) {
-            const bool was_playing = state->timeline_playing;
-            state->timeline_playing = !state->timeline_playing;
-            if (state->timeline_playing && !was_playing) {
-                refresh_preview_pose(state);
-                state->animation_state()->set_listener(
-                    [state](marrow::runtime::AnimationState&,
-                            marrow::runtime::AnimationStateEventType type,
-                            const std::shared_ptr<marrow::runtime::TrackEntry>&,
-                            const marrow::runtime::AnimationEvent* event) {
-                        if (type == marrow::runtime::AnimationStateEventType::Event &&
-                            event != nullptr) {
-                            state->preview_events.push_back(*event);
-                        }
-                    });
-            } else if (!state->timeline_playing && was_playing) {
-                if (state->animation_state()) {
-                    state->animation_state()->set_listener({});
-                }
-            }
-            state->status_message =
-                std::string(state->timeline_playing ? "Playing " : "Paused ") +
-                state->selected_animation_name;
+            toggle_timeline_playback(state);
         }
     }
     ImGui::SameLine();

@@ -142,7 +142,26 @@ void send_one_byte_at_a_time(SocketHandle socket, std::string_view bytes) {
     }
 }
 
+void stop_waiting_after_5_s(SocketHandle socket) {
+#if defined(_WIN32)
+    const DWORD timeout = 5000;
+#else
+    const timeval timeout{5, 0};
+#endif
+    ::setsockopt(
+        socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+}
+
+void close_sending_side(SocketHandle socket) {
+#if defined(_WIN32)
+    ::shutdown(socket, SD_SEND);
+#else
+    ::shutdown(socket, SHUT_WR);
+#endif
+}
+
 std::string receive_line(SocketHandle socket) {
+    stop_waiting_after_5_s(socket);
     std::string result;
     std::array<char, 128U> buffer{};
     while (result.find('\n') == std::string::npos) {
@@ -256,13 +275,7 @@ void send_text(SocketHandle socket, std::string_view text) {
 
 /// @brief All the server sends until it closes the connection.
 std::string receive_until_closed(SocketHandle socket) {
-#if defined(_WIN32)
-    const DWORD timeout = 5000;
-#else
-    const timeval timeout{5, 0};
-#endif
-    ::setsockopt(
-        socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    stop_waiting_after_5_s(socket);
     std::string result;
     std::array<char, 256U> buffer{};
     for (;;) {
@@ -326,6 +339,81 @@ void test_unparsable_line_closes_the_connection() {
             response.find("\"ok\":true") != std::string::npos && control.paused,
             "the next client should be answered: " + response);
     }
+    server.stop();
+}
+
+void test_command_nobody_took_is_withdrawn() {
+    marrow::editor::EditorSession session;
+    marrow::editor::AgentControlState control;
+    marrow::editor::AgentCommandContext context{session, control};
+    marrow::editor::shell::AgentSocketServer server(std::chrono::milliseconds(250));
+    const std::uint16_t port = reserve_loopback_port();
+    expect(server.start(static_cast<int>(port)), "busy test server should start");
+    SocketOwner client = connect_with_retry(port);
+    send_text(client.get(), "{\"id\":\"1\",\"op\":\"agent.pause\"}\n");
+    const std::string response = receive_line(client.get());
+    expect(
+        response.find("\"code\":\"editor_busy\"") != std::string::npos &&
+            response.find("\"id\":\"1\"") != std::string::npos,
+        "the client should be told: " + response);
+    expect(server.drain_commands(context) == 0U && !control.paused, "the command should not run");
+
+    // The editor has this one long before it is done. To call it withdrawn would be a lie.
+    std::string batch = "{\"op\":\"batch\",\"args\":{\"commands\":[";
+    for (int index = 0; index < 200; ++index) {
+        batch += (index == 0 ? "" : ",") +
+            ("{\"op\":\"animation.set_duration\",\"args\":{\"animation\":\"idle\",\"duration\":" +
+             std::to_string(2 + index) + "}}");
+    }
+    expect(
+        static_cast<bool>(session.open("assets/fixtures/player_idle.marrow")),
+        "the fixture should open");
+    const std::string done = ask(server, context, client.get(), batch + "]}}");
+    expect(
+        done.find("\"ok\":true") != std::string::npos,
+        "the batch should apply: " + done.substr(0U, 300U));
+    server.stop();
+}
+
+void test_command_of_a_client_that_left_does_not_run() {
+    marrow::editor::EditorSession session;
+    marrow::editor::AgentControlState control;
+    marrow::editor::AgentCommandContext context{session, control};
+    marrow::editor::shell::AgentSocketServer server;
+    const std::uint16_t port = reserve_loopback_port();
+    expect(server.start(static_cast<int>(port)), "server should start");
+    const auto let_the_server_see_it = [] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    };
+    const auto send_pause_and_leave = [&] {
+        {
+            SocketOwner client = connect_with_retry(port);
+            send_text(client.get(), "{\"op\":\"agent.pause\"}\n");
+            let_the_server_see_it();
+        }
+        let_the_server_see_it();
+    };
+    {
+        // The server reads from one client at a time.
+        SocketOwner first = connect_with_retry(port);
+        let_the_server_see_it();
+        send_pause_and_leave();
+    }
+    send_pause_and_leave();
+    {
+        SocketOwner half = connect_with_retry(port);
+        send_text(half.get(), "{\"op\":\"agent.pause\"}\n");
+        close_sending_side(half.get());
+        const std::string response = receive_line(half.get());
+        expect(
+            response.find("\"code\":\"connection_closed\"") != std::string::npos,
+            "a client that still listens should be told: " + response);
+    }
+    SocketOwner next = connect_with_retry(port);
+    const std::string response =
+        ask(server, context, next.get(), "{\"op\":\"agent.permissions.describe\"}");
+    expect(response.find("\"ok\":true") != std::string::npos, "the next client: " + response);
+    expect(!control.paused, "nobody waits for these commands any more");
     server.stop();
 }
 
@@ -398,6 +486,10 @@ int main() {
         std::cout << "PASS: restart discards stale requests\n";
         test_unparsable_line_closes_the_connection();
         std::cout << "PASS: an unparsable line closes the connection\n";
+        test_command_nobody_took_is_withdrawn();
+        std::cout << "PASS: a command that nobody took is withdrawn\n";
+        test_command_of_a_client_that_left_does_not_run();
+        std::cout << "PASS: a command of a client that left does not run\n";
         test_save_waits_for_a_review();
         std::cout << "PASS: a save waits for a review\n";
     } catch (const std::exception& exception) {
@@ -405,6 +497,6 @@ int main() {
         return 1;
     }
 
-    std::cout << "Agent socket tests: 6 cases passed\n";
+    std::cout << "Agent socket tests: 8 cases passed\n";
     return 0;
 }

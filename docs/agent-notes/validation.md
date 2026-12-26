@@ -250,6 +250,11 @@ editor settings.
 ## Agent and MCP
 
 - `marrow` command, including drawing without a window and the read, edit, save and compare sequence: `python3 tools/tests/test_marrow_cli.py build/marrow` (standard library only); also registered as CTest `marrow.cli`. Where the process gets no GPU it prints `SKIP render: …` and still checks the rest. Usage: `docs/root1/cli.md`.
+- `marrow` and the editor on one project at the same time, without a window, a GPU or a network. The two Python files skip their tests on Windows:
+  - The locks and the folder the two talk through: `./build/marrow_project_live_tests`; also registered as CTest `marrow.project_live`.
+  - Reads, edits, saves and `undo` of the command in an open editor, and what the person sees of them: `python3 tools/tests/test_marrow_live.py build/marrow build/marrow_live_host`; also registered as CTest `marrow.live`. `marrow_live_host` is the editor without its window and is built with the tests. One class or test runs when its name follows, such as `LiveCommandTests`.
+  - What the editor does when git or another program changes the project file: `python3 tools/tests/test_editor_disk_changes.py build/marrow build/marrow_live_host`; also registered as CTest `marrow.editor_disk_changes`. Its test with `git checkout` needs `git`.
+  - Agents, other programs and the agent socket while the person uses a field, a button or a drop-down of the editor, whose panels ImGui draws here without a window: `python3 tools/tests/test_editor_text_fields.py build/marrow build/marrow_live_host`; also registered as CTest `marrow.editor_text_fields`.
 - AI Agent Control (MCP) launch:
   1. Start Maroow with agent port: `./build/marrow_editor_shell --agent-port 9876`
   2. Start MCP server: `source tools/mcp/venv/bin/activate && python3 tools/mcp/server.py`
