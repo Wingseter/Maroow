@@ -77,6 +77,8 @@ struct TrackEntry : public std::enable_shared_from_this<TrackEntry> {
     std::vector<BonePose> snapshot_bone_poses;
     std::vector<SlotState> snapshot_slot_states;
     std::vector<MeshDeformState> snapshot_mesh_deforms;
+    std::vector<IkConstraintState> snapshot_ik_constraints;
+    std::vector<TransformConstraintState> snapshot_transform_constraints;
     std::vector<std::size_t> snapshot_draw_order;
     bool snapshot_frozen{false};
     std::shared_ptr<TrackEntry> next;
@@ -129,6 +131,8 @@ struct AnimationStateTrackEntrySnapshot {
     std::vector<BonePose> snapshot_bone_poses;
     std::vector<SlotState> snapshot_slot_states;
     std::vector<MeshDeformState> snapshot_mesh_deforms;
+    std::vector<IkConstraintState> snapshot_ik_constraints;
+    std::vector<TransformConstraintState> snapshot_transform_constraints;
     std::vector<std::size_t> snapshot_draw_order;
     bool snapshot_frozen{false};
     bool has_started{false};

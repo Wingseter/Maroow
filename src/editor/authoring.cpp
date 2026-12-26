@@ -13,6 +13,7 @@
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -804,6 +805,11 @@ std::optional<double> partial_tie_time(
  * worse. The `min` form says exactly what is meant — a gap that satisfied the
  * spacing must still satisfy it, and a gap that was already tighter must not
  * get tighter.
+ *
+ * A jump may: a stepped transform key within `spacing` of the next, as the Spine
+ * import writes one. It shrinks with the keys around it for as long as a selector
+ * and a float can tell its two times apart; otherwise no imported clip with a jump
+ * could be made shorter.
  */
 template <typename Timeline>
 bool validate_projected_scale(
@@ -841,8 +847,18 @@ bool validate_projected_scale(
         if (!selected_low && !selected_high) {
             continue;
         }
-        const double required_gap = std::min(spacing, original_gap);
         const double projected_gap = projected[index + 1U] - projected[index];
+        if constexpr (std::is_same_v<Timeline, TransformTimelineEdit>) {
+            if (selected_low && selected_high && original_gap < spacing &&
+                timeline.keyframes[index].interpolation.kind() ==
+                    runtime::InterpolationKind::Stepped &&
+                projected_gap > 2.0 * kKeyTimeEpsilon &&
+                static_cast<runtime::AnimationScalar>(projected[index]) <
+                    static_cast<runtime::AnimationScalar>(projected[index + 1U])) {
+                continue;
+            }
+        }
+        const double required_gap = std::min(spacing, original_gap);
         if (projected_gap >= required_gap - kKeyTimeEpsilon) {
             continue;
         }
@@ -2927,6 +2943,13 @@ bool same_interpolation(
         first.cx2 == second.cx2 && first.cy2 == second.cy2;
 }
 
+bool same_interpolation(
+    const std::optional<runtime::Interpolation>& left,
+    const std::optional<runtime::Interpolation>& right) {
+    return left.has_value() == right.has_value() &&
+        (!left.has_value() || same_interpolation(*left, *right));
+}
+
 /**
  * @brief Reads the outgoing easing of a resolved key, or nullptr for kinds
  *        that carry none.
@@ -2959,17 +2982,28 @@ const runtime::Interpolation* read_key_interpolation(
     return nullptr;
 }
 
-/** @brief Writes the outgoing easing of a resolved key that carries one. */
+/** @brief Whether y of a resolved key has a curve of its own. */
+bool has_curve_of_y(const ProjectData& project, const ResolvedTimelineKey& resolved) {
+    return resolved.kind == TimelineKeyKind::Transform &&
+        project.transform_timeline_edits[resolved.timeline_index]
+            .keyframes[resolved.key_index]
+            .interpolation_y.has_value();
+}
+
+/** @brief Writes the outgoing easing of a resolved key that carries one, for x and y alike. */
 void write_key_interpolation(
     ProjectData* project,
     const ResolvedTimelineKey& resolved,
     const runtime::Interpolation& interpolation) {
     switch (resolved.kind) {
-    case TimelineKeyKind::Transform:
-        project->transform_timeline_edits[resolved.timeline_index]
-            .keyframes[resolved.key_index]
-            .interpolation = interpolation;
+    case TimelineKeyKind::Transform: {
+        TransformKeyframeEdit& keyframe =
+            project->transform_timeline_edits[resolved.timeline_index]
+                .keyframes[resolved.key_index];
+        keyframe.interpolation = interpolation;
+        keyframe.interpolation_y.reset();
         return;
+    }
     case TimelineKeyKind::Deform:
         project->mesh_deform_timeline_edits[resolved.timeline_index]
             .keyframes[resolved.key_index]
@@ -3029,11 +3063,17 @@ void write_key_curve_mode(
     const ResolvedTimelineKey& resolved,
     TimelineCurveMode mode) {
     switch (resolved.kind) {
-    case TimelineKeyKind::Transform:
-        project->transform_timeline_edits[resolved.timeline_index]
-            .keyframes[resolved.key_index]
-            .curve_mode = mode;
+    case TimelineKeyKind::Transform: {
+        TransformKeyframeEdit& keyframe =
+            project->transform_timeline_edits[resolved.timeline_index]
+                .keyframes[resolved.key_index];
+        keyframe.curve_mode = mode;
+        if (mode == TimelineCurveMode::Auto) {
+            // The derived easing is for every number of the key.
+            keyframe.interpolation_y.reset();
+        }
         return;
+    }
     case TimelineKeyKind::SlotColor:
         project->slot_color_timeline_edits[resolved.timeline_index]
             .keyframes[resolved.key_index]
@@ -3215,8 +3255,8 @@ TimelineInterpolationResult set_keyframe_interpolation(
     std::size_t changed_key_count = 0U;
     for (const ResolvedTimelineKey& key : resolved) {
         const runtime::Interpolation* current = read_key_interpolation(candidate, key);
-        const bool easing_changed =
-            current != nullptr && !same_interpolation(*current, interpolation);
+        const bool easing_changed = has_curve_of_y(candidate, key) ||
+            (current != nullptr && !same_interpolation(*current, interpolation));
         // MAR-171: writing an absolute easing takes the key off its
         // neighbours, so the demotion is itself an authored change even when
         // the four control points land on their previous values.
@@ -3862,9 +3902,11 @@ bool copy_boundary_easing(TransformTimelineEdit* lane, std::size_t from, std::si
     const TransformKeyframeEdit source = lane->keyframes[from];
     TransformKeyframeEdit& target = lane->keyframes[to];
     const bool changed = !same_interpolation(target.interpolation, source.interpolation) ||
+        !same_interpolation(target.interpolation_y, source.interpolation_y) ||
         target.curve_mode != source.curve_mode ||
         target.curve_driver != source.curve_driver;
     target.interpolation = source.interpolation;
+    target.interpolation_y = source.interpolation_y;
     target.curve_mode = source.curve_mode;
     target.curve_driver = source.curve_driver;
     return changed;
@@ -3899,6 +3941,7 @@ bool boundary_mirrors_first(const TransformTimelineEdit& lane, std::size_t index
         : key.x == first.x && key.y == first.y;
     return value_matches &&
         same_interpolation(key.interpolation, first.interpolation) &&
+        same_interpolation(key.interpolation_y, first.interpolation_y) &&
         key.curve_mode == first.curve_mode && key.curve_driver == first.curve_driver;
 }
 
@@ -4205,8 +4248,18 @@ double inferred_duration_excluding_loop_boundaries(
             });
         if (!owned) include_last(timeline);
     }
-    // The discrete families can never be owned by an opted-in lane.
+    // The discrete families, the dark color tracks and the constraint tracks can never be owned by
+    // an opted-in lane.
     for (const auto& timeline : animation.slot_attachment_timelines) {
+        include_last(timeline);
+    }
+    for (const auto& timeline : animation.slot_dark_color_timelines) {
+        include_last(timeline);
+    }
+    for (const auto& timeline : animation.ik_constraint_timelines) {
+        include_last(timeline);
+    }
+    for (const auto& timeline : animation.transform_constraint_timelines) {
         include_last(timeline);
     }
     if (animation.draw_order_timeline_data.has_value()) {

@@ -1333,6 +1333,15 @@ if(BUILD_TESTING)
     )
 
     add_test(
+        NAME marrow.spine_import
+        COMMAND marrow_spine_import_smoke
+    )
+    set_tests_properties(marrow.spine_import PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        LABELS "runtime;integration;noninteractive"
+    )
+
+    add_test(
         NAME marrow.mesh_weight_model
         COMMAND marrow_mesh_weight_model_tests
     )

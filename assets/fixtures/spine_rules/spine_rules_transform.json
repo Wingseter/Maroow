@@ -1,0 +1,162 @@
+{
+ "skeleton": {
+  "hash": "rules",
+  "spine": "4.2.22",
+  "x": -300,
+  "y": -100,
+  "width": 600,
+  "height": 500
+ },
+ "bones": [
+  {
+   "name": "root"
+  },
+  {
+   "name": "src",
+   "parent": "root",
+   "x": 100,
+   "y": 50,
+   "rotation": 30,
+   "scaleX": 1.5,
+   "scaleY": 0.8
+  },
+  {
+   "name": "par",
+   "parent": "root",
+   "x": -40,
+   "y": 20,
+   "rotation": 20
+  },
+  {
+   "name": "dst",
+   "parent": "par",
+   "x": 60,
+   "y": 10,
+   "rotation": -15,
+   "length": 50
+  },
+  {
+   "name": "dst-child",
+   "parent": "dst",
+   "x": 50,
+   "rotation": 10
+  },
+  {
+   "name": "armA",
+   "parent": "root",
+   "y": 200,
+   "length": 100
+  },
+  {
+   "name": "goalA",
+   "parent": "root",
+   "x": 80,
+   "y": 280
+  },
+  {
+   "name": "follow",
+   "parent": "root",
+   "x": 300,
+   "rotation": 10
+  },
+  {
+   "name": "idle",
+   "parent": "root",
+   "x": -300,
+   "rotation": 40
+  }
+ ],
+ "slots": [
+  {
+   "name": "none",
+   "bone": "root"
+  }
+ ],
+ "skins": [
+  {
+   "name": "default"
+  }
+ ],
+ "ik": [
+  {
+   "name": "ikA",
+   "order": 0,
+   "bones": [
+    "armA"
+   ],
+   "target": "goalA"
+  }
+ ],
+ "transform": [
+  {
+   "name": "tcA",
+   "order": 1,
+   "bones": [
+    "follow"
+   ],
+   "target": "armA",
+   "mixX": 0,
+   "mixScaleX": 0,
+   "mixShearY": 0
+  },
+  {
+   "name": "tc",
+   "order": 2,
+   "bones": [
+    "dst"
+   ],
+   "target": "src",
+   "rotation": 25,
+   "x": 10,
+   "y": 5,
+   "scaleX": 0.1,
+   "shearY": 15,
+   "mixRotate": 0.5,
+   "mixX": 0.75,
+   "mixScaleX": 0.25,
+   "mixShearY": 0.5
+  },
+  {
+   "name": "off",
+   "order": 3,
+   "bones": [
+    "idle"
+   ],
+   "target": "src",
+   "mixRotate": 0,
+   "mixX": 0,
+   "mixScaleX": 0,
+   "mixShearY": 0
+  }
+ ],
+ "animations": {
+  "tkeys": {
+   "transform": {
+    "tc": [
+     {
+      "mixRotate": 0,
+      "mixX": 0,
+      "mixScaleX": 0,
+      "mixShearY": 0
+     },
+     {
+      "time": 1
+     }
+    ]
+   }
+  },
+  "move": {
+   "bones": {
+    "goalA": {
+     "translate": [
+      {},
+      {
+       "time": 1,
+       "x": -160
+      }
+     ]
+    }
+   }
+  }
+ }
+}

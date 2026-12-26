@@ -250,6 +250,10 @@ names the pair. The threshold is `min(spacing, original_gap)` rather than a flat
 millisecond, which says exactly what is meant: a gap that satisfied the spacing
 must still satisfy it, and a gap that was already tighter must not get tighter,
 so an imported timeline already carrying a sub-millisecond gap stays editable.
+One such gap may get tighter: a jump, which is a stepped transform key less than a
+millisecond before the next one, as the Spine import writes it. It shrinks with the
+keys around it for as long as its two times can be told apart. Otherwise no clip
+with a jump could be made shorter.
 The same principle turns MAR-172's loop pin into a rejection here: pinning one
 key while the rest scale would produce a shape that is not a scale for any
 ratio. Tied event keys move together as a consequence of the mapping being a

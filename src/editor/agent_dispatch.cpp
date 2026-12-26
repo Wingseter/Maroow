@@ -1000,6 +1000,15 @@ json::Value timeline_description_value(
     object.emplace(
         "bone_inherit_timelines",
         number_value(animation->bone_inherit_timelines.size()));
+    object.emplace(
+        "slot_dark_color_timelines",
+        number_value(animation->slot_dark_color_timelines.size()));
+    object.emplace(
+        "ik_constraint_timelines",
+        number_value(animation->ik_constraint_timelines.size()));
+    object.emplace(
+        "transform_constraint_timelines",
+        number_value(animation->transform_constraint_timelines.size()));
     const auto* runtime_draw_order = animation->find_draw_order_timeline();
     const auto* project_draw_order = project.find_draw_order_timeline_edit(animation_name);
     object.emplace(

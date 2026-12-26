@@ -214,9 +214,9 @@ must go: then send the opposite edit.
   `frame` is given.
 - It works on macOS only so far. `render_unavailable` means that the process gets no
   GPU, as in some sandboxes.
-- A Spine rig converted before 2026-12-25 has to be converted again, and a PSD bundle
-  imported before then has to be imported again as a new one; until then its art is drawn
-  wrongly.
+- A Spine rig converted before 2026-12-26 has to be converted again to be drawn and to move as
+  in Spine. A PSD bundle imported before 2026-12-25 has to be imported again as a new one;
+  until then its art is drawn wrongly.
 
 ## As an MCP server
 

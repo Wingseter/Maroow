@@ -36,6 +36,10 @@ Value build_runtime_transform_keyframes_value(const TransformTimelineEdit& edit)
             keyframe_object.emplace("angle", make_number_value(keyframe.angle));
         }
         keyframe_object.emplace("curve", build_interpolation_value(keyframe.interpolation));
+        if (keyframe.interpolation_y.has_value()) {
+            keyframe_object.emplace(
+                "curve_y", build_interpolation_value(*keyframe.interpolation_y));
+        }
         keyframes.push_back(make_object_value(std::move(keyframe_object)));
     }
     return make_array_value(std::move(keyframes));
@@ -100,7 +104,10 @@ void merge_named_object_array_member(
                     existing_name->as_string() == edit_name->as_string();
             });
         if (existing != existing_member->as_array().end()) {
-            *existing = std::move(edit_value);
+            // The base object may have members that an edit does not know.
+            for (auto& [member_name, member_value] : edit_value.as_object()) {
+                existing->as_object().insert_or_assign(member_name, std::move(member_value));
+            }
         } else {
             existing_member->as_array().push_back(std::move(edit_value));
         }
@@ -227,6 +234,16 @@ Document build_runtime_document(
         }
     }
 
+    // Phase A -- lifecycle, over the base skeleton and every reference to a
+    // constraint in it -- strictly precedes Phase B, the four upsert merges
+    // below. That ordering is what makes the ownership rule coherent: a
+    // project-only rename rewrote its upsert entry directly, so it lands after
+    // every base rename has run and the two can never race for a name. It also
+    // precedes the animation edits, because the animations that they create
+    // already use the current names.
+    apply_constraint_lifecycle_operations(
+        &document.root, project.constraint_lifecycle_operations);
+
     apply_animation_edits(&document.root, project.animation_edits);
 
     for (const MeshWeightAttachmentEdit& edit : project.mesh_weight_attachment_edits) {
@@ -325,14 +342,6 @@ Document build_runtime_document(
                 build_slot_attachment_keyframes_value(edit);
         }
     }
-
-    // Phase A -- lifecycle, over the root arrays and every skin reference --
-    // strictly precedes Phase B, the four upsert merges below. That ordering is
-    // what makes the ownership rule coherent: a project-only rename rewrote its
-    // upsert entry directly, so it lands after every base rename has run and
-    // the two can never race for a name.
-    apply_constraint_lifecycle_operations(
-        &document.root, project.constraint_lifecycle_operations);
 
     merge_named_object_array_member(
         &document.root,

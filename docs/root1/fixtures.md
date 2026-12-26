@@ -27,6 +27,8 @@ These fixtures turn the format examples in [docs/root1/discription.md](discripti
 - `assets/fixtures/spine_import_sample.atlas`
 - `assets/fixtures/spine_import_sample_hero_page.matl`
 - `assets/fixtures/spine_import_sample_fx_page.matl`
+- `assets/fixtures/spine_rules/*.json`
+- `assets/spine-examples/expected_poses.json`
 
 ## PSD import fixtures
 
@@ -285,6 +287,13 @@ Why this is the preferred contributor flow:
   - `inertia: 0.85`, `damping: 4.0`, and `strength: 18.0` give the smoke test a deterministic spring response that visibly lags behind the driven `pivot` bone before settling.
   - the `gravity` and `wind` vectors stay non-zero so the runtime can preserve and step environmental force metadata alongside the spring parameters during the numeric secondary-motion test.
 - The fixture keeps a single dummy slot and empty animation because the loader still requires `slots` and `animations`, but the validation focus is the parsed physics metadata plus the numeric world-space motion over repeated simulation steps.
+
+### `spine_rules/` and `spine-examples/expected_poses.json`
+
+- `spine_rules_ik.json`, `spine_rules_transform.json`, `spine_rules_curves.json` and `spine_rules_slots.json` are small Spine 4.2 rigs, one for each group of rules: constraint keys, world-space transform constraints, curves, and the colour and deform keys of slots.
+- `spine_rules_expected.json` holds the poses of these rigs, and `expected_poses.json` 205 poses of the five example rigs, as world axes and origin of each bone. All were computed from the Spine files by Spine's rules, never by Marrow, so they must not be regenerated from Marrow's output.
+- `expected_poses.json` leaves out the 36 tread bones of the tank, which hang on a path constraint that is not imported.
+- `marrow_spine_import_smoke` compares both files with what the importer and the runtime make of the rigs, and prints for each example how many poses are right and which bone is farthest off.
 
 ## Intent for later milestones
 

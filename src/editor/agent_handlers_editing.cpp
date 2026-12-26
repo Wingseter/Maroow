@@ -166,6 +166,28 @@ json::Value timeline_key_curve_value(
     return json::Value{};
 }
 
+/** @brief The curve that y of one selected key has for itself, or null. */
+json::Value timeline_key_curve_of_y(
+    const ProjectData& project,
+    const TimelineKeySelector& selector) {
+    if (selector.kind != TimelineKeyKind::Transform) {
+        return json::Value{};
+    }
+    const auto* edit = project.find_transform_timeline_edit(
+        selector.animation_name, selector.bone_name, selector.transform_channel);
+    if (edit == nullptr) {
+        return json::Value{};
+    }
+    for (const TransformKeyframeEdit& keyframe : edit->keyframes) {
+        if (std::abs(keyframe.time - selector.time) <= kKeyTimeEpsilon) {
+            return keyframe.interpolation_y.has_value()
+                ? interpolation_curve_value(*keyframe.interpolation_y)
+                : json::Value{};
+        }
+    }
+    return json::Value{};
+}
+
 /**
  * @brief The recorded curve mode and driver of one key, for the Agent echo.
  *
@@ -1370,6 +1392,16 @@ AgentDispatchResult handle_timeline_editing_operation(
             }
             return curves;
         };
+        // The curve that y had for itself. The new curve is for both axes, so the
+        // key changes even when x had it already.
+        const auto collect_previous_of_y = [&](const ProjectData& project) {
+            std::vector<json::Value> curves;
+            curves.reserve(selectors.size());
+            for (const TimelineKeySelector& selector : selectors) {
+                curves.push_back(timeline_key_curve_of_y(project, selector));
+            }
+            return curves;
+        };
         const auto apply = [&](ProjectData* project) {
             materialize(project);
             return set_keyframe_interpolation(
@@ -1379,6 +1411,7 @@ AgentDispatchResult handle_timeline_editing_operation(
             [&](const TimelineInterpolationResult& result,
                 bool dry_run,
                 const std::vector<json::Value>& previous,
+                const std::vector<json::Value>& previous_of_y,
                 const std::vector<json::Value>& current) {
                 json::Value::Object response;
                 response.emplace("dry_run", bool_value(dry_run));
@@ -1418,9 +1451,13 @@ AgentDispatchResult handle_timeline_editing_operation(
                     entry.emplace(
                         "previous_interpolation",
                         index < previous.size() ? previous[index] : json::Value{});
-                    const bool changed = index < previous.size() &&
-                        index < current.size() &&
-                        !same_curve_value(previous[index], current[index]);
+                    const bool splits = !previous_of_y[index].is_null();
+                    if (splits) {
+                        entry.emplace("previous_interpolation_y", previous_of_y[index]);
+                    }
+                    const bool changed = splits ||
+                        (index < previous.size() && index < current.size() &&
+                         !same_curve_value(previous[index], current[index]));
                     entry.emplace("changed", bool_value(changed));
                     keys.push_back(object_value(std::move(entry)));
                 }
@@ -1432,6 +1469,7 @@ AgentDispatchResult handle_timeline_editing_operation(
             ProjectData candidate = *session.project();
             materialize(&candidate);
             const std::vector<json::Value> previous = collect_previous(candidate);
+            const std::vector<json::Value> previous_of_y = collect_previous_of_y(candidate);
             const TimelineInterpolationResult result = set_keyframe_interpolation(
                 &candidate, selectors, requested_kind, requested_points);
             if (!result && !result.error.empty()) {
@@ -1446,7 +1484,7 @@ AgentDispatchResult handle_timeline_editing_operation(
                 "Timeline key easing validated.",
                 op,
                 spec,
-                response_delta(result, true, previous, current));
+                response_delta(result, true, previous, previous_of_y, current));
         }
 
         auto transaction = session.begin_edit({
@@ -1462,6 +1500,8 @@ AgentDispatchResult handle_timeline_editing_operation(
         }
         materialize(transaction.project());
         const std::vector<json::Value> previous = collect_previous(*transaction.project());
+        const std::vector<json::Value> previous_of_y =
+            collect_previous_of_y(*transaction.project());
         const TimelineInterpolationResult result = set_keyframe_interpolation(
             transaction.project(), selectors, requested_kind, requested_points);
         if (!result && !result.error.empty()) {
@@ -1492,7 +1532,7 @@ AgentDispatchResult handle_timeline_editing_operation(
             "Set timeline key easing successfully.",
             op,
             spec,
-            response_delta(result, false, previous, current));
+            response_delta(result, false, previous, previous_of_y, current));
     }
 
     if (op == "timeline.set_curve_mode") {

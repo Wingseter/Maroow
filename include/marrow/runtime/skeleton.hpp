@@ -75,6 +75,18 @@ struct IkConstraintData {
     bool bend_positive{true};
     bool compress{false};
     bool stretch{false};
+    /// Path, transform and IK constraints are solved by rising order; see `SkeletonData`.
+    int order{0};
+
+    /// @brief Returns the values that hold while no animation keys the constraint.
+    IkConstraintState setup_state() const {
+        return {
+            static_cast<AnimationScalar>(mix),
+            static_cast<AnimationScalar>(softness),
+            bend_positive,
+            compress,
+            stretch};
+    }
 };
 
 enum class PathConstraintSpacingMode {
@@ -91,6 +103,15 @@ struct PathConstraintData {
     PathConstraintSpacingMode spacing_mode{PathConstraintSpacingMode::Length};
     double rotate_mix{1.0};
     double translate_mix{1.0};
+    /// Path, transform and IK constraints are solved by rising order; see `SkeletonData`.
+    int order{0};
+};
+
+enum class TransformConstraintSpace {
+    /// Mixes the local rotation, scale and shear of the source; its offsets x and y are world axes.
+    Local,
+    /// Mixes the world transform of the source, as Spine does; its offsets turn with the source.
+    World,
 };
 
 struct TransformConstraintOffsets {
@@ -112,6 +133,18 @@ struct TransformConstraintData {
     double scale_mix{0.0};
     double shear_mix{0.0};
     TransformConstraintOffsets offsets{};
+    TransformConstraintSpace space{TransformConstraintSpace::Local};
+    /// Path, transform and IK constraints are solved by rising order; see `SkeletonData`.
+    int order{0};
+
+    /// @brief Returns the values that hold while no animation keys the constraint.
+    TransformConstraintState setup_state() const {
+        return {
+            static_cast<AnimationScalar>(rotate_mix),
+            static_cast<AnimationScalar>(translate_mix),
+            static_cast<AnimationScalar>(scale_mix),
+            static_cast<AnimationScalar>(shear_mix)};
+    }
 };
 
 enum class BlendMode {
@@ -337,7 +370,11 @@ struct AnimationData {
     std::vector<BoneShearTimeline> bone_shear_timelines;
     std::vector<SlotAttachmentTimeline> slot_attachment_timelines;
     std::vector<SlotColorTimeline> slot_color_timelines;
+    /// Tracks of the dark colors of slots that have one in their setup. The alpha has no meaning.
+    std::vector<SlotColorTimeline> slot_dark_color_timelines;
     std::vector<MeshDeformTimeline> mesh_deform_timelines;
+    std::vector<IkConstraintTimeline> ik_constraint_timelines;
+    std::vector<TransformConstraintTimeline> transform_constraint_timelines;
     std::optional<DrawOrderTimeline> draw_order_timeline_data;
     std::optional<EventTimeline> event_timeline_data;
     std::vector<BoneTimelineIndexEntry> bone_timeline_index;
@@ -751,6 +788,10 @@ public:
     // Immutable setup data shared by Skeleton and AnimationState instances.
     // After load or construction completes, callers may read one SkeletonData
     // object from multiple threads concurrently without extra synchronization.
+    //
+    // Path, transform and IK constraints are solved by their `order`. Constraints with the same
+    // order follow each other by kind (path, transform, IK), then by their place in the list.
+    // Physics constraints come last.
     /**
      * @brief Constructs immutable runtime skeleton data.
      * @param info Skeleton metadata.
@@ -960,6 +1001,13 @@ public:
     friend class Skeleton;
 
 private:
+    enum class ConstraintKind { Path, Transform, Ik };
+
+    struct ConstraintStep {
+        ConstraintKind kind;
+        std::size_t index;
+    };
+
     SkeletonInfo info_;
     std::vector<BoneData> bones_;
     std::vector<std::size_t> bone_evaluation_order_;
@@ -971,6 +1019,7 @@ private:
     std::vector<PathConstraintData> path_constraints_;
     std::vector<TransformConstraintData> transform_constraints_;
     std::vector<PhysicsConstraintData> physics_constraints_;
+    std::vector<ConstraintStep> constraint_solve_order_;
     std::vector<SlotData> slots_;
     std::vector<EventDefinition> events_;
     std::vector<AnimationData> animations_;
@@ -993,6 +1042,7 @@ private:
     std::vector<std::vector<std::size_t>> parameter_affected_slots_;
     std::vector<std::vector<std::size_t>> art_path_parameter_dependencies_;
 
+    void order_constraints();
     void initialize_parameter_model();
 };
 
@@ -1431,6 +1481,12 @@ public:
     /// @brief Returns current mesh deform state for in-place editing.
     /// @return Mutable mesh-deform list.
     std::vector<MeshDeformState>& mesh_deform_states();
+    /// @brief Returns the current values of the IK constraints, in the order of the data.
+    /// @return Immutable list of IK constraint values.
+    const std::vector<IkConstraintState>& ik_constraint_states() const;
+    /// @brief Returns the current mixes of the transform constraints, in the order of the data.
+    /// @return Immutable list of transform constraint mixes.
+    const std::vector<TransformConstraintState>& transform_constraint_states() const;
     /// @brief Returns final composed parameter values for this instance.
     const std::vector<double>& parameter_values() const;
     /// @brief Returns finite direct preview inputs before expression/lip composition and normalization.
@@ -1580,6 +1636,8 @@ private:
         std::vector<float> bone_world_y;
         std::vector<SlotState> slot_states;
         std::vector<MeshDeformState> mesh_deform_states;
+        std::vector<IkConstraintState> ik_constraint_states;
+        std::vector<TransformConstraintState> transform_constraint_states;
         std::vector<std::size_t> draw_order;
         double attachment_playback_time{0.0};
     };
@@ -1635,7 +1693,7 @@ private:
     };
 
     struct ConstraintInputRevisionState {
-        std::vector<std::size_t> input_world_revisions;
+        std::vector<std::size_t> input_revisions;
         std::vector<BoneTransform> output_local_poses;
         bool valid{false};
     };
@@ -1671,8 +1729,7 @@ private:
     std::vector<float> bone_world_x_;
     std::vector<float> bone_world_y_;
     std::vector<BonePose> solved_poses_;
-    std::vector<BoneWorldTransform> constraint_input_world_cache_;
-    std::vector<std::size_t> constraint_input_world_revisions_;
+    std::vector<std::size_t> constraint_input_revisions_;
     std::vector<std::size_t> solved_local_pose_revisions_;
     std::vector<std::size_t> solved_applied_local_pose_revisions_;
     std::vector<std::size_t> solved_world_revisions_;
@@ -1687,6 +1744,8 @@ private:
     std::vector<PathDistanceSample> path_distance_samples_;
     std::vector<SlotState> slot_states_;
     std::vector<MeshDeformState> mesh_deform_states_;
+    std::vector<IkConstraintState> ik_constraint_states_;
+    std::vector<TransformConstraintState> transform_constraint_states_;
     std::vector<double> direct_parameter_values_;
     std::vector<double> parameter_values_;
     std::vector<std::uint64_t> parameter_value_revisions_;
@@ -1712,10 +1771,13 @@ private:
     std::vector<TrackSamplingState> track_sampling_states_;
     std::size_t sampling_generation_{0};
     UpdateThrottleState update_throttle_state_{};
+    std::size_t constraint_input_revision_{0};
     std::size_t constraint_scope_revision_{1};
     std::size_t solved_constraint_scope_revision_{0};
     double solved_constraint_scale_x_{1.0};
     double solved_constraint_scale_y_{1.0};
+    std::vector<IkConstraintState> solved_ik_constraint_states_;
+    std::vector<TransformConstraintState> solved_transform_constraint_states_;
     bool has_solved_constraint_state_{false};
     mutable SkeletonErrorCallback error_callback_;
     mutable std::optional<std::string> last_error_;

@@ -65,26 +65,6 @@ bool bone_pose_matches(const BonePose& lhs, const BonePose& rhs) {
         local_pose_matches(lhs.local_pose, rhs.local_pose);
 }
 
-bool world_transform_matches(const BoneWorldTransform& lhs, const BoneWorldTransform& rhs) {
-    return lhs.a == rhs.a &&
-        lhs.b == rhs.b &&
-        lhs.c == rhs.c &&
-        lhs.d == rhs.d &&
-        lhs.world_x == rhs.world_x &&
-        lhs.world_y == rhs.world_y;
-}
-
-void bump_revision(std::size_t* revision) {
-    if (revision == nullptr) {
-        return;
-    }
-
-    ++(*revision);
-    if (*revision == 0U) {
-        *revision = 1U;
-    }
-}
-
 unsigned least_significant_bit_index(std::uint64_t word) {
 #if defined(__clang__) || defined(__GNUC__)
     return static_cast<unsigned>(__builtin_ctzll(word));
@@ -104,99 +84,12 @@ constexpr float kRadiansToDegreesScaleF = 180.0f / kPiF;
 } // namespace
 
 namespace detail {
-namespace {
-
-constexpr float kPiF = 3.14159265358979323846f;
-constexpr float kHalfPiF = kPiF * 0.5f;
-constexpr float kTwoPiF = kPiF * 2.0f;
-
-float wrap_radiansf(float angle) {
-    if (angle > kPiF) {
-        if (angle <= kTwoPiF) {
-            angle -= kTwoPiF;
-        } else {
-            angle -= kTwoPiF * std::floor((angle + kPiF) / kTwoPiF);
-        }
-    } else if (angle < -kPiF) {
-        if (angle >= -kTwoPiF) {
-            angle += kTwoPiF;
-        } else {
-            angle -= kTwoPiF * std::floor((angle + kPiF) / kTwoPiF);
-        }
-    }
-    if (angle > kPiF) {
-        angle -= kTwoPiF;
-    } else if (angle < -kPiF) {
-        angle += kTwoPiF;
-    }
-    return angle;
-}
-
-float fast_atanf(float value) {
-    return value * ((kPiF * 0.25f) + (0.273f * (1.0f - std::abs(value))));
-}
-
-} // namespace
 
 float fast_sqrtf(float value) {
     if (value <= 0.0f) {
         return 0.0f;
     }
     return std::sqrt(value);
-}
-
-float fast_sinf(float angle) {
-    const float wrapped = wrap_radiansf(angle);
-    constexpr float kB = 4.0f / kPiF;
-    constexpr float kC = -4.0f / (kPiF * kPiF);
-    constexpr float kP = 0.225f;
-    const float y = kB * wrapped + (kC * wrapped * std::abs(wrapped));
-    return kP * ((y * std::abs(y)) - y) + y;
-}
-
-float fast_cosf(float angle) {
-    return fast_sinf(angle + kHalfPiF);
-}
-
-float fast_atan2f(float y, float x) {
-    if (x == 0.0f) {
-        if (y > 0.0f) {
-            return kHalfPiF;
-        }
-        if (y < 0.0f) {
-            return -kHalfPiF;
-        }
-        return 0.0f;
-    }
-
-    const float absolute_x = std::abs(x);
-    const float absolute_y = std::abs(y);
-    if (absolute_x > absolute_y) {
-        float angle = fast_atanf(y / x);
-        if (x < 0.0f) {
-            angle += y >= 0.0f ? kPiF : -kPiF;
-        }
-        return angle;
-    }
-
-    float angle = kHalfPiF - fast_atanf(x / y);
-    if (y < 0.0f) {
-        angle -= kPiF;
-    }
-    return angle;
-}
-
-float fast_acosf(float value) {
-    const float clamped = std::clamp(value, -1.0f, 1.0f);
-    const bool negate = clamped < 0.0f;
-    const float absolute = std::abs(clamped);
-
-    float result = -0.0187293f;
-    result = result * absolute + 0.0742610f;
-    result = result * absolute - 0.2121144f;
-    result = result * absolute + 1.5707288f;
-    result = result * fast_sqrtf(std::max(0.0f, 1.0f - absolute));
-    return negate ? kPiF - result : result;
 }
 
 } // namespace detail
@@ -244,8 +137,6 @@ void Skeleton::update_world_transforms(
     const std::size_t bone_count = bone_poses_.size();
     const bool input_pose_cache_size_changed = input_pose_cache_.size() != bone_count;
     const bool solved_pose_size_changed = solved_poses_.size() != bone_count;
-    const bool constraint_input_world_cache_size_changed =
-        constraint_input_world_cache_.size() != bone_count;
     const bool local_buffer_size_changed =
         bone_local_x_.size() != bone_count ||
         bone_local_y_.size() != bone_count ||
@@ -263,11 +154,7 @@ void Skeleton::update_world_transforms(
         bone_count,
         &constraint_allocation_count_);
     resize_vector_without_reallocation(
-        &constraint_input_world_cache_,
-        bone_count,
-        &constraint_allocation_count_);
-    resize_vector_without_reallocation(
-        &constraint_input_world_revisions_,
+        &constraint_input_revisions_,
         bone_count,
         &constraint_allocation_count_);
     resize_vector_without_reallocation(
@@ -328,6 +215,14 @@ void Skeleton::update_world_transforms(
         &transform_constraint_revision_states_,
         data_->transform_constraints().size(),
         &constraint_allocation_count_);
+    resize_vector_without_reallocation(
+        &solved_ik_constraint_states_,
+        ik_constraint_states_.size(),
+        &constraint_allocation_count_);
+    resize_vector_without_reallocation(
+        &solved_transform_constraint_states_,
+        transform_constraint_states_.size(),
+        &constraint_allocation_count_);
 
     const auto refresh_cached_local_transform = [&](std::size_t bone_index) {
         if (bone_index >= solved_poses_.size()) {
@@ -352,19 +247,25 @@ void Skeleton::update_world_transforms(
     }
     const bool refresh_all_local_transforms =
         solved_pose_size_changed || local_buffer_size_changed;
-    bool raw_input_pose_changed =
+    const bool every_input_changed =
         input_pose_cache_size_changed ||
         solved_pose_size_changed ||
-        constraint_input_world_cache_size_changed ||
         !has_solved_constraint_state_ ||
         scale_x_ != solved_constraint_scale_x_ ||
         scale_y_ != solved_constraint_scale_y_ ||
         solved_constraint_scope_revision_ != constraint_scope_revision_;
+    bool raw_input_pose_changed = every_input_changed;
+    // A bone's revision is that of the last solve in which it, or a bone above it, had another pose.
+    ++constraint_input_revision_;
     for (std::size_t bone_index = 0; bone_index < bone_count; ++bone_index) {
         const BonePose& input_pose = bone_poses_[bone_index];
-        if (!raw_input_pose_changed &&
-            !bone_pose_matches(input_pose_cache_[bone_index], input_pose)) {
+        const std::optional<std::size_t>& parent_index = data_->bones()[bone_index].parent_index;
+        if (every_input_changed ||
+            !bone_pose_matches(input_pose_cache_[bone_index], input_pose) ||
+            (parent_index.has_value() &&
+             constraint_input_revisions_[*parent_index] == constraint_input_revision_)) {
             raw_input_pose_changed = true;
+            constraint_input_revisions_[bone_index] = constraint_input_revision_;
         }
         input_pose_cache_[bone_index] = input_pose;
         const bool local_pose_changed =
@@ -395,7 +296,7 @@ void Skeleton::update_world_transforms(
             }
 
             const IkConstraintData& constraint = data_->ik_constraints()[constraint_index];
-            if (detail::clamp_mix(constraint.mix) <= 0.0 ||
+            if (ik_constraint_states_[constraint_index].mix <= 0.0f ||
                 constraint.target_bone_index >= bone_count ||
                 !bone_is_active(constraint.target_bone_index)) {
                 continue;
@@ -429,8 +330,7 @@ void Skeleton::update_world_transforms(
                 data_->transform_constraints()[constraint_index];
             if (constraint.source_bone_index >= bone_count ||
                 !bone_is_active(constraint.source_bone_index) ||
-                (constraint.rotate_mix == 0.0 && constraint.translate_mix == 0.0 &&
-                 constraint.scale_mix == 0.0 && constraint.shear_mix == 0.0)) {
+                transform_constraint_states_[constraint_index] == TransformConstraintState{}) {
                 continue;
             }
 
@@ -469,6 +369,8 @@ void Skeleton::update_world_transforms(
     };
 
     if (!raw_input_pose_changed &&
+        ik_constraint_states_ == solved_ik_constraint_states_ &&
+        transform_constraint_states_ == solved_transform_constraint_states_ &&
         data_->path_constraints().empty() &&
         data_->physics_constraints().empty() &&
         physics != PhysicsMode::Update &&
@@ -654,11 +556,21 @@ void Skeleton::update_world_transforms(
     const auto radians_to_degreesf = [](float radians) {
         return radians * kRadiansToDegreesScaleF;
     };
+    const auto degrees_to_radiansf = [](double degrees) {
+        return static_cast<float>(degrees) / kRadiansToDegreesScaleF;
+    };
     const auto normalize_rotation_degreesf = [](float angle) {
         return angle - (std::ceil(angle / 360.0f - 0.5f) * 360.0f);
     };
     const auto normalize_rotation_radiansf = [](float angle) {
         return angle - (std::ceil(angle / (kPiF * 2.0f) - 0.5f) * (kPiF * 2.0f));
+    };
+    // Spine takes one turn off the way to a target, not all of them, which shows where a mix
+    // takes a part of the way.
+    const auto without_one_turnf = [](float angle, float half_turn) {
+        return angle > half_turn ? angle - half_turn * 2.0f
+            : angle < -half_turn ? angle + half_turn * 2.0f
+                                 : angle;
     };
     const auto mix_rotation_degreesf =
         [&](float current, float target, float mix) {
@@ -762,11 +674,17 @@ void Skeleton::update_world_transforms(
             }
             return true;
         };
-    const auto invalidate_constraint_state = [&](ConstraintInputRevisionState* state) {
-        if (state != nullptr) {
+    // A constraint that no longer applies gives its bones back, which moves them as well.
+    const auto invalidate_constraint_state =
+        [&](ConstraintInputRevisionState* state, const std::vector<std::size_t>& bone_indices) {
+            if (state == nullptr || !state->valid) {
+                return;
+            }
             state->valid = false;
-        }
-    };
+            for (const std::size_t bone_index : bone_indices) {
+                mark_constraint_output_moved(bone_index);
+            }
+        };
     const auto restore_cached_constraint_outputs =
         [&](const ConstraintInputRevisionState& state,
             const std::vector<std::size_t>& bone_indices) {
@@ -796,23 +714,23 @@ void Skeleton::update_world_transforms(
             std::size_t driver_bone_index,
             const std::vector<std::size_t>& bone_indices) {
             if (!state.valid ||
-                driver_bone_index >= constraint_input_world_revisions_.size() ||
-                state.input_world_revisions.size() != 1U + bone_indices.size()) {
+                driver_bone_index >= constraint_input_revisions_.size() ||
+                state.input_revisions.size() != 1U + bone_indices.size()) {
                 return false;
             }
 
             if (moved_by_earlier_constraint(driver_bone_index) ||
-                state.input_world_revisions[0] !=
-                    constraint_input_world_revisions_[driver_bone_index]) {
+                state.input_revisions[0] !=
+                    constraint_input_revisions_[driver_bone_index]) {
                 return false;
             }
 
             for (std::size_t pose_index = 0; pose_index < bone_indices.size(); ++pose_index) {
                 const std::size_t bone_index = bone_indices[pose_index];
-                if (bone_index >= constraint_input_world_revisions_.size() ||
+                if (bone_index >= constraint_input_revisions_.size() ||
                     moved_by_earlier_constraint(bone_index) ||
-                    state.input_world_revisions[pose_index + 1U] !=
-                        constraint_input_world_revisions_[bone_index]) {
+                    state.input_revisions[pose_index + 1U] !=
+                        constraint_input_revisions_[bone_index]) {
                     return false;
                 }
             }
@@ -823,25 +741,25 @@ void Skeleton::update_world_transforms(
             std::size_t driver_bone_index,
             const std::vector<std::size_t>& bone_indices) {
             if (state == nullptr ||
-                driver_bone_index >= constraint_input_world_revisions_.size()) {
+                driver_bone_index >= constraint_input_revisions_.size()) {
                 return;
             }
 
             resize_vector_without_reallocation(
-                &state->input_world_revisions,
+                &state->input_revisions,
                 1U + bone_indices.size(),
                 &constraint_allocation_count_);
-            state->input_world_revisions[0] =
-                constraint_input_world_revisions_[driver_bone_index];
+            state->input_revisions[0] =
+                constraint_input_revisions_[driver_bone_index];
             for (std::size_t pose_index = 0; pose_index < bone_indices.size(); ++pose_index) {
                 const std::size_t bone_index = bone_indices[pose_index];
-                if (bone_index >= constraint_input_world_revisions_.size()) {
+                if (bone_index >= constraint_input_revisions_.size()) {
                     state->valid = false;
                     return;
                 }
 
-                state->input_world_revisions[pose_index + 1U] =
-                    constraint_input_world_revisions_[bone_index];
+                state->input_revisions[pose_index + 1U] =
+                    constraint_input_revisions_[bone_index];
             }
             state->valid = capture_output_local_poses(
                 &state->output_local_poses, state->valid, bone_indices);
@@ -850,24 +768,12 @@ void Skeleton::update_world_transforms(
     measure_seconds(
         compute_world_transforms,
         capture_timings ? &timing_breakdown->transform_seconds : nullptr);
-    for (std::size_t bone_index = 0; bone_index < bone_count; ++bone_index) {
-        const BoneWorldTransform current_world = load_world_transform(bone_index);
-        if (constraint_input_world_revisions_[bone_index] == 0U ||
-            !world_transform_matches(
-                constraint_input_world_cache_[bone_index],
-                current_world)) {
-            bump_revision(&constraint_input_world_revisions_[bone_index]);
-            constraint_input_world_cache_[bone_index] = current_world;
-        }
-    }
     const auto constraint_start = capture_timings ? clock::now() : clock::time_point{};
 
-    for (std::size_t constraint_index = 0;
-         constraint_index < data_->path_constraints().size();
-         ++constraint_index) {
+    const auto solve_path_constraint = [&](std::size_t constraint_index) {
         if (constraint_index < active_path_constraints_.size() &&
             !active_path_constraints_[constraint_index]) {
-            continue;
+            return;
         }
 
         const PathConstraintData& constraint = data_->path_constraints()[constraint_index];
@@ -876,17 +782,17 @@ void Skeleton::update_world_transforms(
         if ((translate_mix <= 0.0f && rotate_mix <= 0.0f) ||
             constraint.slot_index >= slot_states_.size() ||
             constraint.slot_index >= data_->slots().size()) {
-            continue;
+            return;
         }
 
         const AttachmentData* attachment = current_attachment(constraint.slot_index);
         if (attachment == nullptr || !attachment->path_attachment.has_value()) {
-            continue;
+            return;
         }
 
         const std::size_t path_bone_index = data_->slots()[constraint.slot_index].bone_index;
         if (path_bone_index >= bone_count) {
-            continue;
+            return;
         }
         ensure_world_transform(ensure_world_transform, path_bone_index);
 
@@ -922,7 +828,7 @@ void Skeleton::update_world_transforms(
             path_world_control_points_,
             &path_distance_samples_);
         if (path_distance_samples_.empty()) {
-            continue;
+            return;
         }
 
         const float total_length = path_distance_samples_.back().distance;
@@ -977,7 +883,7 @@ void Skeleton::update_world_transforms(
                 if (vertex_lengthf(tangent_local) > kEpsilonF) {
                     const float desired_rotation =
                         radians_to_degreesf(
-                            detail::fast_atan2f(tangent_local.y, tangent_local.x)) -
+                            std::atan2(tangent_local.y, tangent_local.x)) -
                         pose_shear_x;
                     pose_rotation = mix_rotation_degreesf(
                         pose_rotation,
@@ -991,32 +897,119 @@ void Skeleton::update_world_transforms(
             pose.rotation = pose_rotation;
             mark_bone_world_dirty(bone_index);
         }
-    }
+    };
 
-    for (std::size_t constraint_index = 0;
-         constraint_index < data_->path_constraints().size();
-         ++constraint_index) {
-        capture_output_local_poses(
-            &path_constraint_output_local_poses_[constraint_index],
-            true,
-            data_->path_constraints()[constraint_index].bone_indices);
-    }
+    // Spine's rule. The bones come parents first, see SkeletonData::order_constraints.
+    const auto apply_transform_in_world_space = [&](const TransformConstraintData& constraint,
+                                                    const TransformConstraintState& values) {
+        const BoneWorldTransform source = load_world_transform(constraint.source_bone_index);
+        const float source_angle = std::atan2(source.c, source.a);
+        const float source_opening = std::atan2(source.d, source.b) - source_angle;
+        const float source_length_x = vertex_lengthf({source.a, source.c});
+        const float source_length_y = vertex_lengthf({source.b, source.d});
+        const float offset_direction =
+            source.a * source.d - source.b * source.c > 0.0f ? 1.0f : -1.0f;
+        const float offset_rotation =
+            degrees_to_radiansf(constraint.offsets.rotation) * offset_direction;
+        const float offset_shear =
+            degrees_to_radiansf(constraint.offsets.shear_y) * offset_direction;
+        const float offset_x = constraint.offsets.x;
+        const float offset_y = constraint.offsets.y;
+        const float offset_scale_x = constraint.offsets.scale_x;
+        const float offset_scale_y = constraint.offsets.scale_y;
+        const float target_x = source.a * offset_x + source.b * offset_y + source.world_x;
+        const float target_y = source.c * offset_x + source.d * offset_y + source.world_y;
 
-    for (std::size_t constraint_index = 0;
-         constraint_index < data_->transform_constraints().size();
-         ++constraint_index) {
+        // Every bone starts from where it stood before the first one moves.
+        for (const std::size_t bone_index : constraint.target_bone_indices) {
+            if (bone_is_active(bone_index)) {
+                ensure_world_transform(ensure_world_transform, bone_index);
+            }
+        }
+        for (const std::size_t bone_index : constraint.target_bone_indices) {
+            if (!bone_is_active(bone_index)) {
+                continue;
+            }
+
+            BoneWorldTransform world = load_world_transform(bone_index);
+            if (values.rotate_mix != 0.0f) {
+                const float angle =
+                    without_one_turnf(
+                        source_angle - std::atan2(world.c, world.a) + offset_rotation, kPiF) *
+                    values.rotate_mix;
+                const float sine = std::sin(angle);
+                const float cosine = std::cos(angle);
+                world = {
+                    cosine * world.a - sine * world.c,
+                    cosine * world.b - sine * world.d,
+                    sine * world.a + cosine * world.c,
+                    sine * world.b + cosine * world.d,
+                    world.world_x,
+                    world.world_y};
+            }
+            if (values.translate_mix != 0.0f) {
+                world.world_x = extrapolatef(world.world_x, target_x, values.translate_mix);
+                world.world_y = extrapolatef(world.world_y, target_y, values.translate_mix);
+            }
+            if (values.scale_mix != 0.0f) {
+                const float length_x = vertex_lengthf({world.a, world.c});
+                if (length_x > 0.0f) {
+                    const float factor =
+                        extrapolatef(length_x, source_length_x + offset_scale_x, values.scale_mix) /
+                        length_x;
+                    world.a *= factor;
+                    world.c *= factor;
+                }
+                const float length_y = vertex_lengthf({world.b, world.d});
+                if (length_y > 0.0f) {
+                    const float factor =
+                        extrapolatef(length_y, source_length_y + offset_scale_y, values.scale_mix) /
+                        length_y;
+                    world.b *= factor;
+                    world.d *= factor;
+                }
+            }
+            if (values.shear_mix > 0.0f) {
+                const float y_angle = std::atan2(world.d, world.b);
+                const float opening = y_angle - std::atan2(world.c, world.a);
+                const float turned =
+                    y_angle +
+                    (without_one_turnf(source_opening - opening, kPiF) + offset_shear) *
+                        values.shear_mix;
+                const float length_y = vertex_lengthf({world.b, world.d});
+                world.b = std::cos(turned) * length_y;
+                world.d = std::sin(turned) * length_y;
+            }
+
+            std::optional<BoneWorldTransform> parent_world;
+            const std::optional<std::size_t> parent_index = data_->bones()[bone_index].parent_index;
+            if (parent_index.has_value()) {
+                ensure_world_transform(ensure_world_transform, *parent_index);
+                parent_world = load_world_transform(*parent_index);
+            }
+            detail::set_pose_from_world(
+                parent_world.has_value() ? &(*parent_world) : nullptr,
+                world,
+                scale_x_,
+                scale_y_,
+                &solved_poses_[bone_index]);
+            mark_bone_world_dirty(bone_index);
+        }
+    };
+
+    const auto solve_transform_constraint = [&](std::size_t constraint_index) {
         ConstraintInputRevisionState* const revision_state =
             constraint_index < transform_constraint_revision_states_.size()
             ? &transform_constraint_revision_states_[constraint_index]
             : nullptr;
-        if (constraint_index < active_transform_constraints_.size() &&
-            !active_transform_constraints_[constraint_index]) {
-            invalidate_constraint_state(revision_state);
-            continue;
-        }
-
         const TransformConstraintData& constraint =
             data_->transform_constraints()[constraint_index];
+        if (constraint_index < active_transform_constraints_.size() &&
+            !active_transform_constraints_[constraint_index]) {
+            invalidate_constraint_state(revision_state, constraint.target_bone_indices);
+            return;
+        }
+
         const auto require_valid_constraint_bone_index =
             [&](std::size_t bone_index, std::string_view role) {
                 if (bone_index < data_->bones().size() &&
@@ -1035,14 +1028,15 @@ void Skeleton::update_world_transforms(
             };
         require_valid_constraint_bone_index(constraint.source_bone_index, "source");
         if (!bone_is_active(constraint.source_bone_index)) {
-            invalidate_constraint_state(revision_state);
-            continue;
+            invalidate_constraint_state(revision_state, constraint.target_bone_indices);
+            return;
         }
 
-        const float rotate_mix = static_cast<float>(constraint.rotate_mix);
-        const float translate_mix = static_cast<float>(constraint.translate_mix);
-        const float scale_mix = static_cast<float>(constraint.scale_mix);
-        const float shear_mix = static_cast<float>(constraint.shear_mix);
+        const TransformConstraintState& values = transform_constraint_states_[constraint_index];
+        const float rotate_mix = values.rotate_mix;
+        const float translate_mix = values.translate_mix;
+        const float scale_mix = values.scale_mix;
+        const float shear_mix = values.shear_mix;
         const float offset_rotation = constraint.offsets.rotation;
         const float offset_x = constraint.offsets.x;
         const float offset_y = constraint.offsets.y;
@@ -1050,10 +1044,9 @@ void Skeleton::update_world_transforms(
         const float offset_scale_y = constraint.offsets.scale_y;
         const float offset_shear_x = constraint.offsets.shear_x;
         const float offset_shear_y = constraint.offsets.shear_y;
-        if (rotate_mix == 0.0f && translate_mix == 0.0f &&
-            scale_mix == 0.0f && shear_mix == 0.0f) {
-            invalidate_constraint_state(revision_state);
-            continue;
+        if (values == TransformConstraintState{}) {
+            invalidate_constraint_state(revision_state, constraint.target_bone_indices);
+            return;
         }
 
         bool has_active_target = false;
@@ -1064,11 +1057,12 @@ void Skeleton::update_world_transforms(
             }
         }
         if (!has_active_target) {
-            invalidate_constraint_state(revision_state);
-            continue;
+            invalidate_constraint_state(revision_state, constraint.target_bone_indices);
+            return;
         }
 
-        if (revision_state != nullptr &&
+        if (revision_state != nullptr && revision_state->valid &&
+            values == solved_transform_constraint_states_[constraint_index] &&
             constraint_inputs_match(
                 *revision_state,
                 constraint.source_bone_index,
@@ -1079,13 +1073,22 @@ void Skeleton::update_world_transforms(
             if (capture_timings) {
                 ++timing_breakdown->skipped_transform_constraints;
             }
-            continue;
+            return;
         }
         if (capture_timings) {
             ++timing_breakdown->evaluated_transform_constraints;
         }
 
         ensure_world_transform(ensure_world_transform, constraint.source_bone_index);
+        if (constraint.space == TransformConstraintSpace::World) {
+            apply_transform_in_world_space(constraint, values);
+            capture_constraint_state(
+                revision_state,
+                constraint.source_bone_index,
+                constraint.target_bone_indices);
+            return;
+        }
+
         const BoneTransform& source_pose =
             solved_poses_[constraint.source_bone_index].local_pose;
         const BoneWorldTransform source_world = load_world_transform(constraint.source_bone_index);
@@ -1154,7 +1157,7 @@ void Skeleton::update_world_transforms(
             revision_state,
             constraint.source_bone_index,
             constraint.target_bone_indices);
-    }
+    };
 
     const auto safe_nonzero = [&](float value) {
         if (std::abs(value) > kIkEpsilonF) {
@@ -1213,7 +1216,7 @@ void Skeleton::update_world_transforms(
             const float sc = pc / safe_scale_y;
             pb = -sc * scale * safe_scale_x;
             pd = sa * scale * safe_scale_y;
-            rotation_delta += radians_to_degreesf(detail::fast_atan2f(sc, sa));
+            rotation_delta += radians_to_degreesf(std::atan2(sc, sa));
             [[fallthrough]];
         }
         default: {
@@ -1228,11 +1231,11 @@ void Skeleton::update_world_transforms(
         }
         }
 
-        rotation_delta += radians_to_degreesf(detail::fast_atan2f(ty, tx));
+        rotation_delta += radians_to_degreesf(std::atan2(ty, tx));
         if (pose.scale_x < 0.0f) {
             rotation_delta += 180.0f;
         }
-        rotation_delta = normalize_rotation_degreesf(rotation_delta);
+        rotation_delta = without_one_turnf(rotation_delta, 180.0f);
 
         float scale_x = pose.scale_x;
         if (compress || stretch) {
@@ -1258,7 +1261,7 @@ void Skeleton::update_world_transforms(
             }
         }
 
-        pose.rotation = normalize_rotation_degreesf(pose_rotation + rotation_delta * alpha);
+        pose.rotation = pose_rotation + rotation_delta * alpha;
         pose.scale_x = scale_x;
         pose.scale_y = pose_scale_y;
         return true;
@@ -1426,12 +1429,12 @@ void Skeleton::update_world_transforms(
                     stretched_parent_scale_x *= scale;
                 }
             } else {
-                child_angle = detail::fast_acosf(cosine) * bend_directionf;
+                child_angle = std::acos(cosine) * bend_directionf;
             }
 
             const float adjacent = parent_length + child_scaled_length * cosine;
-            const float opposite = child_scaled_length * detail::fast_sinf(child_angle);
-            parent_angle = detail::fast_atan2f(
+            const float opposite = child_scaled_length * std::sin(child_angle);
+            parent_angle = std::atan2(
                 target_parent_y * adjacent - target_parent_x * opposite,
                 target_parent_x * adjacent + target_parent_y * opposite);
         } else {
@@ -1439,7 +1442,7 @@ void Skeleton::update_world_transforms(
             const float scaled_child_y = parent_scale_y * child_scaled_length;
             const float scaled_child_x_squared = scaled_child_x * scaled_child_x;
             const float scaled_child_y_squared = scaled_child_y * scaled_child_y;
-            const float target_angle = detail::fast_atan2f(target_parent_y, target_parent_x);
+            const float target_angle = std::atan2(target_parent_y, target_parent_x);
             float curve = scaled_child_y_squared * parent_length * parent_length +
                 scaled_child_x_squared * distance_squared -
                 scaled_child_x_squared * scaled_child_y_squared;
@@ -1467,8 +1470,8 @@ void Skeleton::update_world_transforms(
                     const float height = detail::fast_sqrtf(height_squared) * bend_directionf;
                     const float safe_parent_scale_y = safe_nonzero(parent_scale_y);
                     const float safe_parent_scale_x = safe_nonzero(parent_scale_x);
-                    parent_angle = target_angle - detail::fast_atan2f(height, chosen_root);
-                    child_angle = detail::fast_atan2f(
+                    parent_angle = target_angle - std::atan2(height, chosen_root);
+                    child_angle = std::atan2(
                         height / safe_parent_scale_y,
                         (chosen_root - parent_length) / safe_parent_scale_x);
                 } else {
@@ -1491,10 +1494,10 @@ void Skeleton::update_world_transforms(
                 if (std::abs(denominator) > kIkEpsilonF) {
                     const float value = -scaled_child_x * parent_length / denominator;
                     if (value >= -1.0f && value <= 1.0f) {
-                        const float angle = detail::fast_acosf(value);
+                        const float angle = std::acos(value);
                         const float x =
-                            scaled_child_x * detail::fast_cosf(angle) + parent_length;
-                        const float y = scaled_child_y * detail::fast_sinf(angle);
+                            scaled_child_x * std::cos(angle) + parent_length;
+                        const float y = scaled_child_y * std::sin(angle);
                         const float distance = x * x + y * y;
                         if (distance < min_distance) {
                             min_angle = angle;
@@ -1513,66 +1516,64 @@ void Skeleton::update_world_transforms(
 
                 if (distance_squared <= (min_distance + max_distance) * 0.5f) {
                     parent_angle = target_angle -
-                        detail::fast_atan2f(min_y * bend_directionf, min_x);
+                        std::atan2(min_y * bend_directionf, min_x);
                     child_angle = min_angle * bend_directionf;
                 } else {
                     parent_angle = target_angle -
-                        detail::fast_atan2f(max_y * bend_directionf, max_x);
+                        std::atan2(max_y * bend_directionf, max_x);
                     child_angle = max_angle * bend_directionf;
                 }
             }
         }
 
-        const float offset = detail::fast_atan2f(cy, cx) * child_sign;
+        const float offset = std::atan2(cy, cx) * child_sign;
         const float parent_rotation = parent_pose.rotation;
-        const float parent_delta = normalize_rotation_degreesf(
-            radians_to_degreesf(parent_angle - offset) +
-            parent_offset - parent_rotation);
-        parent_pose.rotation =
-            normalize_rotation_degreesf(parent_rotation + parent_delta * alpha);
+        const float parent_delta = without_one_turnf(
+            radians_to_degreesf(parent_angle - offset) + parent_offset - parent_rotation, 180.0f);
+        parent_pose.rotation = parent_rotation + parent_delta * alpha;
         parent_pose.scale_x = stretched_parent_scale_x;
         parent_pose.scale_y = stretched_parent_scale_y;
         parent_pose.shear_x = 0.0f;
         parent_pose.shear_y = 0.0f;
 
         const float child_rotation = child_pose.rotation;
-        const float child_delta = normalize_rotation_degreesf(
+        const float child_delta = without_one_turnf(
             (radians_to_degreesf(child_angle + offset) -
              child_pose.shear_x) *
-                child_sign +
-            child_offset - child_rotation);
-        child_pose.rotation = normalize_rotation_degreesf(child_rotation + child_delta * alpha);
+                    child_sign +
+                child_offset - child_rotation,
+            180.0f);
+        child_pose.rotation = child_rotation + child_delta * alpha;
         child_pose.y = cy;
         return true;
     };
 
-    for (std::size_t constraint_index = 0;
-         constraint_index < data_->ik_constraints().size();
-         ++constraint_index) {
+    const auto solve_ik_constraint = [&](std::size_t constraint_index) {
         ConstraintInputRevisionState* const revision_state =
             constraint_index < ik_constraint_revision_states_.size()
             ? &ik_constraint_revision_states_[constraint_index]
             : nullptr;
+        const IkConstraintData& constraint = data_->ik_constraints()[constraint_index];
         if (constraint_index < active_ik_constraints_.size() &&
             !active_ik_constraints_[constraint_index]) {
-            invalidate_constraint_state(revision_state);
-            continue;
+            invalidate_constraint_state(revision_state, constraint.bone_indices);
+            return;
         }
 
-        const IkConstraintData& constraint = data_->ik_constraints()[constraint_index];
-        const float mix = clamp_mixf(constraint.mix);
+        const IkConstraintState& values = ik_constraint_states_[constraint_index];
+        const float mix = std::clamp(values.mix, 0.0f, 1.0f);
         if (mix <= 0.0f || constraint.target_bone_index >= bone_count) {
-            invalidate_constraint_state(revision_state);
-            continue;
+            invalidate_constraint_state(revision_state, constraint.bone_indices);
+            return;
         }
         if (!bone_is_active(constraint.target_bone_index)) {
-            invalidate_constraint_state(revision_state);
-            continue;
+            invalidate_constraint_state(revision_state, constraint.bone_indices);
+            return;
         }
 
         if (constraint.bone_indices.size() != 1U && constraint.bone_indices.size() != 2U) {
-            invalidate_constraint_state(revision_state);
-            continue;
+            invalidate_constraint_state(revision_state, constraint.bone_indices);
+            return;
         }
 
         bool all_bones_active = true;
@@ -1583,11 +1584,12 @@ void Skeleton::update_world_transforms(
             }
         }
         if (!all_bones_active) {
-            invalidate_constraint_state(revision_state);
-            continue;
+            invalidate_constraint_state(revision_state, constraint.bone_indices);
+            return;
         }
 
-        if (revision_state != nullptr &&
+        if (revision_state != nullptr && revision_state->valid &&
+            values == solved_ik_constraint_states_[constraint_index] &&
             constraint_inputs_match(
                 *revision_state,
                 constraint.target_bone_index,
@@ -1598,7 +1600,7 @@ void Skeleton::update_world_transforms(
             if (capture_timings) {
                 ++timing_breakdown->skipped_ik_constraints;
             }
-            continue;
+            return;
         }
         if (capture_timings) {
             ++timing_breakdown->evaluated_ik_constraints;
@@ -1612,8 +1614,8 @@ void Skeleton::update_world_transforms(
                     bone_index,
                     target_world.world_x,
                     target_world.world_y,
-                    constraint.compress,
-                    constraint.stretch,
+                    values.compress,
+                    values.stretch,
                     mix)) {
                 mark_bone_world_dirty(bone_index);
             }
@@ -1621,7 +1623,7 @@ void Skeleton::update_world_transforms(
                 revision_state,
                 constraint.target_bone_index,
                 constraint.bone_indices);
-            continue;
+            return;
         }
 
         if (apply_two_bone_ik(
@@ -1629,9 +1631,9 @@ void Skeleton::update_world_transforms(
                 constraint.bone_indices[1],
                 target_world.world_x,
                 target_world.world_y,
-                constraint.bend_positive ? 1 : -1,
-                constraint.stretch,
-                constraint.softness,
+                values.bend_positive ? 1 : -1,
+                values.stretch,
+                values.softness,
                 mix)) {
             mark_bone_world_dirty(constraint.bone_indices[0]);
             mark_bone_world_dirty(constraint.bone_indices[1]);
@@ -1640,6 +1642,24 @@ void Skeleton::update_world_transforms(
             revision_state,
             constraint.target_bone_index,
             constraint.bone_indices);
+    };
+
+    for (const SkeletonData::ConstraintStep& step : data_->constraint_solve_order_) {
+        switch (step.kind) {
+        case SkeletonData::ConstraintKind::Path:
+            solve_path_constraint(step.index);
+            capture_output_local_poses(
+                &path_constraint_output_local_poses_[step.index],
+                true,
+                data_->path_constraints()[step.index].bone_indices);
+            break;
+        case SkeletonData::ConstraintKind::Transform:
+            solve_transform_constraint(step.index);
+            break;
+        case SkeletonData::ConstraintKind::Ik:
+            solve_ik_constraint(step.index);
+            break;
+        }
     }
 
     const auto finalize_constraint_state = [&]() {
@@ -1647,6 +1667,8 @@ void Skeleton::update_world_transforms(
         solved_constraint_scope_revision_ = constraint_scope_revision_;
         solved_constraint_scale_x_ = scale_x_;
         solved_constraint_scale_y_ = scale_y_;
+        solved_ik_constraint_states_ = ik_constraint_states_;
+        solved_transform_constraint_states_ = transform_constraint_states_;
     };
 
     ensure_dirty_world_transforms_current();
@@ -1785,9 +1807,9 @@ void Skeleton::update_world_transforms(
             }
 
             if (apply_rotate_or_shear || apply_scale) {
-                const float base_angle = detail::fast_atan2f(bone_world.c, bone_world.a);
-                float cos_angle = detail::fast_cosf(base_angle);
-                float sin_angle = detail::fast_sinf(base_angle);
+                const float base_angle = std::atan2(bone_world.c, bone_world.a);
+                float cos_angle = std::cos(base_angle);
+                float sin_angle = std::sin(base_angle);
                 float mixed_rotate = 0.0f;
                 float dx = bone_state.cx - bone_world.world_x;
                 float dy = bone_state.cy - bone_world.world_y;
@@ -1798,7 +1820,7 @@ void Skeleton::update_world_transforms(
                     if (apply_rotate_or_shear) {
                         mixed_rotate = rotate_mix * mix;
                         const float angle =
-                            detail::fast_atan2f(
+                            std::atan2(
                                 dy + bone_state.ty,
                                 dx + bone_state.tx) -
                             base_angle -
@@ -1806,8 +1828,8 @@ void Skeleton::update_world_transforms(
                         bone_state.rotate_offset +=
                             normalize_rotation_radiansf(angle) * inertia;
                         const float rotated = bone_state.rotate_offset * mixed_rotate + base_angle;
-                        cos_angle = detail::fast_cosf(rotated);
-                        sin_angle = detail::fast_sinf(rotated);
+                        cos_angle = std::cos(rotated);
+                        sin_angle = std::sin(rotated);
                     }
 
                     if (apply_scale && tip_length > kEpsilonF) {
@@ -1844,8 +1866,8 @@ void Skeleton::update_world_transforms(
 
                                 const float rotated =
                                     bone_state.rotate_offset * mixed_rotate + base_angle;
-                                cos_angle = detail::fast_cosf(rotated);
-                                sin_angle = detail::fast_sinf(rotated);
+                                cos_angle = std::cos(rotated);
+                                sin_angle = std::sin(rotated);
                             } else if (remaining < step) {
                                 break;
                             }
@@ -1862,22 +1884,22 @@ void Skeleton::update_world_transforms(
                         float angle = 0.0f;
                         if (rotate_mix > 0.0f) {
                             angle = offset * rotate_mix;
-                            sine = detail::fast_sinf(angle);
-                            cosine = detail::fast_cosf(angle);
+                            sine = std::sin(angle);
+                            cosine = std::cos(angle);
                             const float axis_b = bone_world.b;
                             bone_world.b = cosine * axis_b - sine * bone_world.d;
                             bone_world.d = sine * axis_b + cosine * bone_world.d;
                         }
                         angle += offset * shear_mix;
-                        sine = detail::fast_sinf(angle);
-                        cosine = detail::fast_cosf(angle);
+                        sine = std::sin(angle);
+                        cosine = std::cos(angle);
                         const float axis_a = bone_world.a;
                         bone_world.a = cosine * axis_a - sine * bone_world.c;
                         bone_world.c = sine * axis_a + cosine * bone_world.c;
                     } else {
                         const float angle = offset * rotate_mix;
-                        sine = detail::fast_sinf(angle);
-                        cosine = detail::fast_cosf(angle);
+                        sine = std::sin(angle);
+                        cosine = std::cos(angle);
                         const float axis_a = bone_world.a;
                         bone_world.a = cosine * axis_a - sine * bone_world.c;
                         bone_world.c = sine * axis_a + cosine * bone_world.c;

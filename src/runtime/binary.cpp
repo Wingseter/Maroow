@@ -941,6 +941,16 @@ ReducedKeyLayout<VectorKeyframe> reduce_translate_timeline_layout(
     return layout;
 }
 
+/// A jump moves with its key when the time is packed, so the channel is also checked at these times.
+void append_packed_times(
+    const PackedAnimationChannel& channel,
+    double duration,
+    std::vector<double>* sample_times) {
+    for (const std::uint16_t encoded_time : channel.times) {
+        sample_times->push_back(decode_time_value(encoded_time, duration));
+    }
+}
+
 bool populate_rotate_channel(
     const BoneRotateTimeline& original_timeline,
     const ReducedKeyLayout<RotateKeyframe>& reduced_layout,
@@ -1009,10 +1019,11 @@ bool populate_rotate_channel(
         }
     }
 
-    const std::vector<double> sample_times = build_validation_sample_times(
+    std::vector<double> sample_times = build_validation_sample_times(
         original_timeline.keyframes,
         0,
         original_timeline.keyframes.size() - 1U);
+    append_packed_times(channel, duration, &sample_times);
     for (const double sample_time : sample_times) {
         const std::optional<double> original_value =
             sample_relative_rotate_timeline(original_timeline, sample_time);
@@ -1075,10 +1086,11 @@ bool populate_translate_channel(
         }
     }
 
-    const std::vector<double> sample_times = build_validation_sample_times(
+    std::vector<double> sample_times = build_validation_sample_times(
         original_timeline.keyframes,
         0,
         original_timeline.keyframes.size() - 1U);
+    append_packed_times(channel, duration, &sample_times);
     for (const double sample_time : sample_times) {
         const std::optional<VectorSample> original_value =
             sample_translate_timeline(original_timeline, sample_time);
@@ -1221,6 +1233,15 @@ std::optional<json::LoadError> build_packed_animation_payloads(
         }
 
         for (const BoneTranslateTimeline& timeline : animation.bone_translate_timelines) {
+            // A packed key has one curve for both axes, so this track stays in the generic document.
+            if (std::any_of(
+                    timeline.keyframes.begin(),
+                    timeline.keyframes.end(),
+                    [](const VectorKeyframe& keyframe) {
+                        return keyframe.interpolation_y.has_value();
+                    })) {
+                continue;
+            }
             const ReducedKeyLayout<VectorKeyframe> reduced_layout =
                 reduce_translate_timeline_layout(
                     timeline,
@@ -1260,9 +1281,8 @@ std::optional<json::LoadError> build_packed_animation_payloads(
                         bounds,
                         options.translation_error_tolerance,
                         &channel)) {
-                    return make_write_failure(
-                        document.source_path,
-                        "failed to quantize translate timeline for animation '" + animation.name + "'");
+                    // As above, for motion that 16 bits for the time and each axis cannot follow.
+                    continue;
                 }
             }
             animation_payload.channels.push_back(std::move(channel));

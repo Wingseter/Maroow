@@ -330,6 +330,7 @@ TransformTimelineEdit* ensure_transform_timeline_edit(
                 static_cast<double>(source.x),
                 static_cast<double>(source.y),
                 source.interpolation});
+            materialized.keyframes.back().interpolation_y = source.interpolation_y;
         }
     };
     switch (channel) {
@@ -1136,6 +1137,12 @@ ConstraintLifecycleResult apply_constraint_lifecycle_request(
         operation.family = family;
         operation.name = source;
         operation.new_name = is_rename ? target : std::string{};
+        // A created animation keeps its tracks in its edit, under the current names.
+        for (AnimationEdit& edit : candidate.animation_edits) {
+            if (edit.kind == AnimationEditKind::Create && edit.animation.is_object()) {
+                apply_constraint_lifecycle_to_animation(&edit.animation, operation);
+            }
+        }
         candidate.constraint_lifecycle_operations.push_back(std::move(operation));
         result.used_operation = true;
     }

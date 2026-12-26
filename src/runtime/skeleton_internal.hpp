@@ -75,11 +75,13 @@ double normalize_rotation_degrees(double angle);
 double normalize_rotation_radians(double angle);
 double mix_rotation_degrees(double current, double target, double mix);
 double mix_scalar(double current, double target, double mix);
+/// The color between two dark colors. When one of them is missing there is nothing to mix, and it
+/// is the target.
+std::optional<SlotColor> mix_dark_color(
+    const std::optional<SlotColor>& current,
+    const std::optional<SlotColor>& target,
+    double mix);
 float fast_sqrtf(float value);
-float fast_sinf(float angle);
-float fast_cosf(float angle);
-float fast_atan2f(float y, float x);
-float fast_acosf(float value);
 
 AttachmentVertex add_vertices(const AttachmentVertex& lhs, const AttachmentVertex& rhs);
 AttachmentVertex subtract_vertices(const AttachmentVertex& lhs, const AttachmentVertex& rhs);
@@ -99,6 +101,18 @@ BoneWorldTransform compose_world_transform(
     const BonePose& pose,
     double skeleton_scale_x,
     double skeleton_scale_y);
+/**
+ * @brief Finds the local pose that puts a bone at a world transform.
+ *
+ * The inverse of the forward rule of `pose->inherit`; `parent` is null for a root bone. The result
+ * has no shearX. Values that a parent without an area (scale 0) cannot give stay as they are.
+ */
+void set_pose_from_world(
+    const BoneWorldTransform* parent,
+    const BoneWorldTransform& world,
+    double skeleton_scale_x,
+    double skeleton_scale_y,
+    BonePose* pose);
 AttachmentVertex transform_attachment_vertex(
     const BoneWorldTransform& transform,
     double x,

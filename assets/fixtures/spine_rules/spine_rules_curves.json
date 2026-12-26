@@ -1,0 +1,187 @@
+{
+ "skeleton": {
+  "hash": "rules",
+  "spine": "4.2.22",
+  "x": -300,
+  "y": -100,
+  "width": 600,
+  "height": 500
+ },
+ "bones": [
+  {
+   "name": "root"
+  },
+  {
+   "name": "mover",
+   "parent": "root",
+   "x": 10,
+   "y": 20
+  },
+  {
+   "name": "spinner",
+   "parent": "root",
+   "x": 100,
+   "length": 50
+  },
+  {
+   "name": "scaler",
+   "parent": "root",
+   "x": -100,
+   "length": 50
+  },
+  {
+   "name": "riser",
+   "parent": "root",
+   "x": 200,
+   "length": 50
+  },
+  {
+   "name": "turner",
+   "parent": "root",
+   "x": -200,
+   "y": 100
+  }
+ ],
+ "slots": [
+  {
+   "name": "none",
+   "bone": "root"
+  }
+ ],
+ "skins": [
+  {
+   "name": "default"
+  }
+ ],
+ "animations": {
+  "outside": {
+   "bones": {
+    "riser": {
+     "rotate": [
+      {
+       "value": 10,
+       "curve": [
+        0.15,
+        4,
+        -0.15,
+        -40
+       ]
+      },
+      {
+       "time": 1,
+       "value": -40
+      }
+     ]
+    },
+    "turner": {
+     "translate": [
+      {
+       "curve": [
+        2.1,
+        20,
+        -0.6,
+        95,
+        0.3,
+        0,
+        0.7,
+        50
+       ]
+      },
+      {
+       "time": 1,
+       "x": 100,
+       "y": 50
+      }
+     ]
+    }
+   }
+  },
+  "curves": {
+   "bones": {
+    "mover": {
+     "translate": [
+      {
+       "curve": [
+        0.1,
+        0,
+        0.2,
+        100,
+        0.8,
+        0,
+        0.9,
+        50
+       ]
+      },
+      {
+       "time": 1,
+       "x": 100,
+       "y": 50,
+       "curve": [
+        1.3,
+        150,
+        1.7,
+        150,
+        1.3,
+        50,
+        1.7,
+        50
+       ]
+      },
+      {
+       "time": 2,
+       "x": 100,
+       "y": 50
+      }
+     ]
+    },
+    "spinner": {
+     "rotate": [
+      {
+       "curve": [
+        0,
+        122.2,
+        0.4651,
+        150
+       ]
+      },
+      {
+       "time": 1,
+       "value": 150,
+       "curve": [
+        1.2,
+        170,
+        1.8,
+        170
+       ]
+      },
+      {
+       "time": 2,
+       "value": 150
+      }
+     ]
+    },
+    "scaler": {
+     "scale": [
+      {
+       "curve": [
+        0.5,
+        1,
+        0.5,
+        2,
+        0.2,
+        1,
+        0.3,
+        0.5
+       ]
+      },
+      {
+       "time": 1,
+       "x": 2,
+       "y": 0.5
+      }
+     ]
+    }
+   }
+  }
+ }
+}

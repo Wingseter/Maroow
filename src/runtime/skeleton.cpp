@@ -127,7 +127,36 @@ SkeletonData::SkeletonData(
     bone_subtree_word_masks_ =
         build_bone_subtree_word_masks(children_map_, bone_subtree_word_count_);
     bone_tip_local_vectors_ = build_bone_tip_local_vectors(bones_, children_map_);
+    order_constraints();
     initialize_parameter_model();
+}
+
+void SkeletonData::order_constraints() {
+    std::vector<std::pair<int, ConstraintStep>> steps;
+    const auto add_steps = [&](ConstraintKind kind, const auto& constraints) {
+        for (std::size_t index = 0; index < constraints.size(); ++index) {
+            steps.push_back({constraints[index].order, {kind, index}});
+        }
+    };
+    add_steps(ConstraintKind::Path, path_constraints_);
+    add_steps(ConstraintKind::Transform, transform_constraints_);
+    add_steps(ConstraintKind::Ik, ik_constraints_);
+    std::stable_sort(steps.begin(), steps.end(), [](const auto& left, const auto& right) {
+        return left.first < right.first;
+    });
+    constraint_solve_order_.reserve(steps.size());
+    for (const auto& step : steps) {
+        constraint_solve_order_.push_back(step.second);
+    }
+
+    // In world space the bones of a constraint move independently of each other, and the solver
+    // needs a parent before its children.
+    for (TransformConstraintData& constraint : transform_constraints_) {
+        if (constraint.space == TransformConstraintSpace::World) {
+            std::sort(
+                constraint.target_bone_indices.begin(), constraint.target_bone_indices.end());
+        }
+    }
 }
 
 const SkeletonInfo& SkeletonData::info() const {
@@ -490,6 +519,14 @@ std::vector<MeshDeformState>& Skeleton::mesh_deform_states() {
     return mesh_deform_states_;
 }
 
+const std::vector<IkConstraintState>& Skeleton::ik_constraint_states() const {
+    return ik_constraint_states_;
+}
+
+const std::vector<TransformConstraintState>& Skeleton::transform_constraint_states() const {
+    return transform_constraint_states_;
+}
+
 const std::vector<std::size_t>& Skeleton::draw_order() const {
     return draw_order_;
 }
@@ -581,6 +618,8 @@ void Skeleton::capture_display_state(DisplayStateSnapshot* snapshot) const {
     snapshot->bone_world_y = bone_world_y_;
     snapshot->slot_states = slot_states_;
     snapshot->mesh_deform_states = mesh_deform_states_;
+    snapshot->ik_constraint_states = ik_constraint_states_;
+    snapshot->transform_constraint_states = transform_constraint_states_;
     snapshot->draw_order = draw_order_;
     snapshot->attachment_playback_time = attachment_playback_time_;
 }
@@ -671,7 +710,8 @@ void Skeleton::apply_interpolated_display_state(double alpha) {
             const SlotState& target_slot = target.slot_states[slot_index];
             slot.attachment_name = source_slot.attachment_name;
             slot.attachment_skin_index = source_slot.attachment_skin_index;
-            slot.dark_color = source_slot.dark_color;
+            slot.dark_color = detail::mix_dark_color(
+                source_slot.dark_color, target_slot.dark_color, clamped_alpha);
             slot.color.r = detail::mix_scalar(source_slot.color.r, target_slot.color.r, clamped_alpha);
             slot.color.g = detail::mix_scalar(source_slot.color.g, target_slot.color.g, clamped_alpha);
             slot.color.b = detail::mix_scalar(source_slot.color.b, target_slot.color.b, clamped_alpha);
@@ -705,6 +745,26 @@ void Skeleton::apply_interpolated_display_state(double alpha) {
                     clamped_alpha);
             }
         }
+    }
+
+    const auto mix_state_value = [&](AnimationScalar from, AnimationScalar to) {
+        return static_cast<AnimationScalar>(detail::mix_scalar(from, to, clamped_alpha));
+    };
+    ik_constraint_states_ = source.ik_constraint_states;
+    for (std::size_t index = 0; index < ik_constraint_states_.size(); ++index) {
+        IkConstraintState& state = ik_constraint_states_[index];
+        const IkConstraintState& target_state = target.ik_constraint_states[index];
+        state.mix = mix_state_value(state.mix, target_state.mix);
+        state.softness = mix_state_value(state.softness, target_state.softness);
+    }
+    transform_constraint_states_ = source.transform_constraint_states;
+    for (std::size_t index = 0; index < transform_constraint_states_.size(); ++index) {
+        TransformConstraintState& state = transform_constraint_states_[index];
+        const TransformConstraintState& target_state = target.transform_constraint_states[index];
+        state.rotate_mix = mix_state_value(state.rotate_mix, target_state.rotate_mix);
+        state.translate_mix = mix_state_value(state.translate_mix, target_state.translate_mix);
+        state.scale_mix = mix_state_value(state.scale_mix, target_state.scale_mix);
+        state.shear_mix = mix_state_value(state.shear_mix, target_state.shear_mix);
     }
 
     attachment_playback_time_ = detail::mix_scalar(

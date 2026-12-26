@@ -1948,6 +1948,7 @@ void draw_transform_timeline_editor(
                     // carries the demotion itself. Leaving it out would let the
                     // next neighbour edit silently discard this authored curve.
                     editable_key.curve_mode = marrow::editor::TimelineCurveMode::Manual;
+                    editable_key.interpolation_y.reset();
                     commit_project_change(
                         previous_project,
                         EditActionKind::EditProperty,
@@ -2003,6 +2004,7 @@ void draw_transform_timeline_editor(
                                 // MAR-171: an absolute easing write demotes.
                                 editable_key.curve_mode =
                                     marrow::editor::TimelineCurveMode::Manual;
+                                editable_key.interpolation_y.reset();
                             }
                         });
                 };

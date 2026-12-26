@@ -7359,6 +7359,37 @@ bool validate_mar173_key_time_scaling(
                      "a scale that tightens an already-tight gap")) {
             return false;
         }
+        // A jump, as the Spine import writes one, shrinks with its lane until its
+        // two times can no longer be told apart.
+        {
+            marrow::editor::ProjectData project = tight_lane(0.00001);
+            const auto keyframes = [&]() -> auto& {
+                return project
+                    .find_transform_timeline_edit(
+                        "idle", "spine", TransformTimelineChannel::Rotate)
+                    ->keyframes;
+            };
+            const auto selectors = [&] {
+                std::vector<TimelineKeySelector> keys;
+                for (const auto& keyframe : keyframes()) {
+                    keys.push_back(spine_selector(keyframe.time));
+                }
+                return keys;
+            };
+            keyframes()[0].interpolation = marrow::runtime::Interpolation::stepped();
+            keyframes().push_back({1.0});
+            const auto halved = marrow::editor::scale_keyframe_times(
+                &project, selectors(), TimelineScalePivot::RangeStart, 0.5);
+            if (!halved || !halved.changed || keyframes()[1].time != 0.000005 ||
+                keyframes()[2].time != 0.5) {
+                std::cerr << "A jump must shrink with its lane: " << halved.error << '\n';
+                return false;
+            }
+            if (!rejects(project, selectors(), TimelineScalePivot::RangeStart, 0.3,
+                         "minimum separation", "a scale that closes a jump")) {
+                return false;
+            }
+        }
         // A 10 ms gap: 0.09 takes it to 0.9 ms and rejects; 0.1 lands on 1.0 ms.
         if (!rejects(tight_lane(0.01), {spine_selector(0.0), spine_selector(0.01)},
                      TimelineScalePivot::RangeStart, 0.09, "minimum separation",

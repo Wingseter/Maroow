@@ -161,6 +161,7 @@ void copy_vector_timeline_edit(
         copied.x = static_cast<double>(keyframe.x);
         copied.y = static_cast<double>(keyframe.y);
         copied.interpolation = keyframe.interpolation;
+        copied.interpolation_y = keyframe.interpolation_y;
         edit->keyframes.push_back(std::move(copied));
     }
 }

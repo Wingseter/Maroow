@@ -35,7 +35,10 @@ std::vector<double> collect_animation_key_times(const marrow::runtime::Animation
     append_timeline_key_times(animation.bone_shear_timelines, &key_times);
     append_timeline_key_times(animation.slot_attachment_timelines, &key_times);
     append_timeline_key_times(animation.slot_color_timelines, &key_times);
+    append_timeline_key_times(animation.slot_dark_color_timelines, &key_times);
     append_timeline_key_times(animation.mesh_deform_timelines, &key_times);
+    append_timeline_key_times(animation.ik_constraint_timelines, &key_times);
+    append_timeline_key_times(animation.transform_constraint_timelines, &key_times);
     if (animation.draw_order_timeline_data.has_value()) {
         for (const auto& keyframe : animation.draw_order_timeline_data->keyframes) {
             key_times.push_back(static_cast<double>(keyframe.time));

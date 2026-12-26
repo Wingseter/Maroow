@@ -111,9 +111,67 @@ inline std::vector<double> build_animation_sample_times(
     append_timeline_key_times(&sample_times, roundtrip.bone_rotate_timelines);
     append_timeline_key_times(&sample_times, original.bone_translate_timelines);
     append_timeline_key_times(&sample_times, roundtrip.bone_translate_timelines);
+    append_timeline_key_times(&sample_times, original.ik_constraint_timelines);
+    append_timeline_key_times(&sample_times, roundtrip.ik_constraint_timelines);
+    append_timeline_key_times(&sample_times, original.transform_constraint_timelines);
+    append_timeline_key_times(&sample_times, roundtrip.transform_constraint_timelines);
 
     std::sort(sample_times.begin(), sample_times.end());
     return sample_times;
+}
+
+inline bool constraint_values_match(AnimationScalar left, AnimationScalar right) {
+    constexpr AnimationScalar kConstraintValueTolerance = 1e-4f;
+    return std::abs(left - right) <= kConstraintValueTolerance;
+}
+
+inline bool constraint_states_match(
+    const IkConstraintState& left,
+    const IkConstraintState& right) {
+    return constraint_values_match(left.mix, right.mix) &&
+        constraint_values_match(left.softness, right.softness) &&
+        left.bend_positive == right.bend_positive && left.compress == right.compress &&
+        left.stretch == right.stretch;
+}
+
+inline bool constraint_states_match(
+    const TransformConstraintState& left,
+    const TransformConstraintState& right) {
+    return constraint_values_match(left.rotate_mix, right.rotate_mix) &&
+        constraint_values_match(left.translate_mix, right.translate_mix) &&
+        constraint_values_match(left.scale_mix, right.scale_mix) &&
+        constraint_values_match(left.shear_mix, right.shear_mix);
+}
+
+/// Compares the tracks of one kind of constraint; `sample` reads a track at a time.
+template <typename Timeline, typename Sample>
+inline bool constraint_timelines_match(
+    const std::vector<Timeline>& original,
+    const std::vector<Timeline>& roundtrip,
+    const std::vector<double>& sample_times,
+    Sample sample) {
+    if (original.size() != roundtrip.size()) {
+        return false;
+    }
+    for (const Timeline& timeline : original) {
+        const auto match =
+            std::find_if(roundtrip.begin(), roundtrip.end(), [&](const Timeline& candidate) {
+                return candidate.constraint_index == timeline.constraint_index;
+            });
+        if (match == roundtrip.end()) {
+            return false;
+        }
+        for (const double time : sample_times) {
+            const auto original_state = sample(timeline, time);
+            const auto roundtrip_state = sample(*match, time);
+            if (original_state.has_value() != roundtrip_state.has_value() ||
+                (original_state.has_value() &&
+                 !constraint_states_match(*original_state, *roundtrip_state))) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 } // namespace detail
@@ -187,6 +245,24 @@ inline AnimationRoundtripComparison compare_animation_roundtrip(
             animation,
             *roundtrip_animation,
             uniform_sample_count);
+        if (!detail::constraint_timelines_match(
+                animation.ik_constraint_timelines,
+                roundtrip_animation->ik_constraint_timelines,
+                sample_times,
+                [](const IkConstraintTimeline& timeline, double time) {
+                    return sample_ik_constraint_timeline(timeline, time);
+                }) ||
+            !detail::constraint_timelines_match(
+                animation.transform_constraint_timelines,
+                roundtrip_animation->transform_constraint_timelines,
+                sample_times,
+                [](const TransformConstraintTimeline& timeline, double time) {
+                    return sample_transform_constraint_timeline(timeline, time);
+                })) {
+            comparison.error =
+                "constraint track mismatch for animation '" + animation.name + "'";
+            return comparison;
+        }
         for (const double sample_time : sample_times) {
             for (const std::size_t bone_index : rotation_bones) {
                 const std::optional<double> original_rotation =
