@@ -19,6 +19,7 @@ constraints: when you find a better design, build it and update the document.
 | `src/runtime`, `src/c_api` | Skeleton, animation, constraints, `.mskl` / `.mbin` / `.matl` loading, C ABI. Independent of the editor and renderer |
 | `src/renderer` | sokol_gfx scene renderer and shaders |
 | `src/editor` | `marrow_editor`, the UI-free library (project, session, authoring, diagnostics, agent dispatch), plus the ImGui app in `shell_*` |
+| `src/cli` | `marrow`, the command that reads, edits and draws a project without a window |
 | `src/samples`, `src/tests` | CLIs, smoke tests, unit tests |
 | `tools/mcp` | Python MCP server mirroring the operation registry in `src/editor/agent_dispatch.cpp` |
 | `assets/fixtures` | Sample rigs and projects; `player_idle.marrow` is the main end-to-end one |
@@ -33,6 +34,7 @@ cmake -S . -B build
 cmake --build build -j 8
 ctest --test-dir build --output-on-failure      # narrow with -L runtime, -L editor, or -R <name>
 ./build/marrow_editor_shell --project assets/fixtures/player_idle.marrow
+./build/marrow help                             # close the project in the editor before editing it with this
 ```
 
 ## Where to look
@@ -41,6 +43,7 @@ ctest --test-dir build --output-on-failure      # narrow with -L runtime, -L edi
 | --- | --- |
 | Architecture and why it is this way | `docs/root1/discription.md` |
 | Runtime usage, concepts, file formats, fixtures | `docs/root1/quick-start.md`, `concepts.md`, `format-spec.md`, `fixtures.md` |
+| Reading, editing and drawing a project from the shell | `docs/root1/cli.md` |
 | Roadmap and open milestones | `.agents/tasks/prd-marrow-runtime.json` |
 | Every focused validation, benchmark and platform command | `docs/agent-notes/validation.md` |
 | Pitfalls, known limitations, past results | `docs/agent-notes/README.md` |

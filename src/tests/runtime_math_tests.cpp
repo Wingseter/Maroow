@@ -3388,6 +3388,61 @@ void test_json_value_string_literal_construction(TestContext& context) {
     }
 }
 
+void test_json_error_excerpt(TestContext& context) {
+    const auto excerpt = [&](const std::string& text) {
+        const auto result = marrow::runtime::json::parse_document(text);
+        context.expect(result.error.has_value(), "a broken document should not parse");
+        return result.error.has_value()
+            ? result.error->line_excerpt + "\n" + result.error->caret_excerpt
+            : std::string();
+    };
+    const auto expect_excerpt = [&](const std::string& text, const std::string& expected) {
+        const std::string actual = excerpt(text);
+        context.expect(actual == expected, "expected\n" + expected + "\nbut got\n" + actual);
+    };
+    const auto repeat = [](std::string_view piece, int count) {
+        std::string text;
+        for (int index = 0; index < count; ++index) {
+            text += piece;
+        }
+        return text;
+    };
+
+    expect_excerpt("{\n  \"name\": x\n}", "  \"name\": x\n          ^");
+    // One place for each character, not for each byte.
+    expect_excerpt(
+        "{\"\xEC\x9D\xB4\xEB\xA6\x84\": x}",
+        "{\"\xEC\x9D\xB4\xEB\xA6\x84\": x}\n       ^");
+
+    const std::string line_of_120 = "[x\"" + repeat("a", 115) + "\"]";
+    expect_excerpt(line_of_120, line_of_120 + "\n ^");
+    const std::string line_of_121 = "[x\"" + repeat("a", 116) + "\"]";
+    expect_excerpt(line_of_121, line_of_121.substr(0, 120) + "...\n ^");
+    expect_excerpt(
+        "[\"" + repeat("a", 200) + "\",x\"" + repeat("b", 200) + "\"]",
+        "..." + repeat("a", 58) + "\",x\"" + repeat("b", 58) + "...\n" + repeat(" ", 63) + "^");
+    expect_excerpt(
+        "[\"" + repeat("a", 200) + "\"",
+        "..." + repeat("a", 119) + "\"\n" + repeat(" ", 123) + "^");
+
+    // Characters of two, three and four bytes, cut at each of their bytes.
+    for (const std::string_view character : {"\xC3\xA9", "\xEA\xB0\x80", "\xF0\x9F\x98\x80"}) {
+        for (int shift = 0; shift < 4; ++shift) {
+            const std::string padding = repeat("a", shift);
+            const std::string actual = excerpt(
+                "[\"" + repeat(character, 100) + padding + "\",x\"" + padding +
+                repeat(character, 100) + "\"]");
+            const int size = static_cast<int>(character.size());
+            const int before = (58 - shift) / size;
+            const int after = (58 - shift) / size;
+            const std::string expected = "..." + repeat(character, before) + padding + "\",x\"" +
+                padding + repeat(character, after) + "...\n" +
+                repeat(" ", 3 + before + shift + 2) + "^";
+            context.expect(actual == expected, "expected\n" + expected + "\nbut got\n" + actual);
+        }
+    }
+}
+
 void test_binary_multi_turn_rotate_fallback(TestContext& context) {
     const auto document_result = marrow::runtime::json::parse_document(
         R"json({
@@ -4890,8 +4945,41 @@ void test_parameter_loader_validation(TestContext &context) {
 
 } // namespace
 
+void test_json_nesting_limit(TestContext& context) {
+    // Every third level is an object in the mix.
+    const auto nested = [](std::size_t levels, std::size_t object_every) {
+        std::string text;
+        std::string closing;
+        for (std::size_t level = 1U; level <= levels; ++level) {
+            const bool object = object_every != 0U && level % object_every == 0U;
+            text += object ? "{\"a\":" : "[";
+            closing.insert(0U, 1U, object ? '}' : ']');
+        }
+        return text + "0" + closing;
+    };
+    for (const std::size_t object_every : {0U, 1U, 3U}) {
+        const auto deepest = marrow::runtime::json::parse_document(nested(64U, object_every));
+        context.expect(static_cast<bool>(deepest), "64 levels should parse");
+        const auto too_deep = marrow::runtime::json::parse_document(nested(65U, object_every));
+        context.expect(!too_deep, "65 levels should be refused");
+        const std::size_t text_before =
+            nested(64U, object_every).find('0');
+        context.expect(
+            too_deep.error.has_value() && too_deep.error->location.offset == text_before,
+            "the error should point at the 65th level");
+    }
+    std::string siblings = "[";
+    for (int index = 0; index < 100; ++index) {
+        siblings += index == 0 ? "[{}]" : ",[{}]";
+    }
+    context.expect(
+        static_cast<bool>(marrow::runtime::json::parse_document(siblings + "]")),
+        "only nesting should count, not the number of arrays");
+}
+
 int main() {
     int failures = 0;
+    failures += run_test("JSON Nesting Limit", test_json_nesting_limit);
     failures += run_test("Interpolation Edge Cases", test_interpolation_edges);
     failures += run_test(
         "Constraint Fast Math Approximations",
@@ -4961,6 +5049,7 @@ int main() {
     failures += run_test(
         "JSON Value String Literal Construction",
         test_json_value_string_literal_construction);
+    failures += run_test("JSON Error Excerpt", test_json_error_excerpt);
     failures += run_test("Runtime Profiler Frame", test_runtime_profiler_frame);
 
     if (failures != 0) {

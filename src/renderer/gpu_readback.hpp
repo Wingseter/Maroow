@@ -6,7 +6,7 @@
 
 #include "sokol_gfx.h"
 
-namespace marrow::tests {
+namespace marrow::renderer::internal {
 
 struct GpuReadbackResult {
     int width{0};
@@ -22,4 +22,4 @@ GpuReadbackResult read_sokol_rgba8_image(
     int width,
     int height);
 
-} // namespace marrow::tests
+} // namespace marrow::renderer::internal

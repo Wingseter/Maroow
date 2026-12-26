@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1274,9 +1275,15 @@ std::string serialize_project(const ProjectData& project);
  * @brief Saves a project to disk.
  * @param project Project to serialize and save.
  * @param path Destination `.marrow` file path.
+ * @param may_replace Asked, at the last moment, whether the file at a path is the one to
+ *        replace; `false` fails the save and leaves that file in its place. Without it the
+ *        save replaces whatever is there.
  * @return Save result with optional error details.
  */
-ProjectSaveResult save_project(const ProjectData& project, const std::filesystem::path& path);
+ProjectSaveResult save_project(
+    const ProjectData& project,
+    const std::filesystem::path& path,
+    const std::function<bool(const std::filesystem::path&)>& may_replace = {});
 /**
  * @brief Exports runtime assets from a project to `.mskl` and optional `.mbin`.
  * @param project Project containing source references and editor overrides.

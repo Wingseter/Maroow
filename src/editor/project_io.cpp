@@ -54,6 +54,8 @@ bool write_text_file(
     }
 
     output << contents;
+    // A full disk often shows only here, when the buffer is written out.
+    output.close();
     if (!output) {
         error_out->path = path;
         error_out->message = "failed to write the output file";
@@ -83,6 +85,7 @@ bool write_binary_file(
             reinterpret_cast<const char*>(contents.data()),
             static_cast<std::streamsize>(contents.size()));
     }
+    output.close();
     if (!output) {
         error_out->path = path;
         error_out->message = "failed to write the output file";
@@ -291,7 +294,10 @@ ProjectLoadResult load_project(const std::filesystem::path& path) {
     return load_project(*document_result.document);
 }
 
-ProjectSaveResult save_project(const ProjectData& project, const std::filesystem::path& path) {
+ProjectSaveResult save_project(
+    const ProjectData& project,
+    const std::filesystem::path& path,
+    const std::function<bool(const std::filesystem::path&)>& may_replace) {
     ProjectSaveResult result;
     ProjectSaveError save_error;
     save_error.path = path;
@@ -332,7 +338,9 @@ ProjectSaveResult save_project(const ProjectData& project, const std::filesystem
     const std::string write_error = detail::write_file_atomically(
         path,
         serialize_project(rebased),
-        "project");
+        "project",
+        {},
+        may_replace);
     if (!write_error.empty()) {
         save_error.message = write_error;
         result.error = std::move(save_error);

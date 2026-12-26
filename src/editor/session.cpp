@@ -197,6 +197,18 @@ runtime::json::LoadError make_session_load_error(
     return error;
 }
 
+/// @brief `load_project`, keeping the text it parsed.
+ProjectLoadResult load_project_file(const std::filesystem::path& path, std::string* text_out) {
+    runtime::json::LoadResult document = runtime::json::load_document(path);
+    if (!document) {
+        ProjectLoadResult result;
+        result.error = std::move(document.error);
+        return result;
+    }
+    *text_out = document.document->source_text;
+    return load_project(*document.document);
+}
+
 ProjectSaveResult make_save_failure(
     const std::filesystem::path& path,
     std::string message) {
@@ -1152,8 +1164,11 @@ struct EditorSession::Impl {
     /// @brief A redo stack set aside across a speculative edit. One slot.
     std::vector<HistoryEntry> stashed_redo;
     std::optional<ActiveTransaction> active_transaction;
+    /// @brief The state an edit group began from. Set while the group is active.
+    std::optional<HistorySnapshot> edit_group;
     std::uint64_t next_transaction_id{1U};
     std::string saved_serialized_project;
+    std::string project_file_text;
     bool project_dirty{false};
     std::uint64_t project_revision{0U};
     std::uint64_t runtime_revision{0U};
@@ -1162,6 +1177,10 @@ struct EditorSession::Impl {
     bool loaded() const noexcept {
         return static_cast<bool>(load) && load.project != nullptr &&
             load.base_skeleton_document != nullptr && load.skeleton_data != nullptr;
+    }
+
+    bool editing() const noexcept {
+        return active_transaction.has_value() || edit_group.has_value();
     }
 
     HistorySnapshot capture_history() const {
@@ -1175,9 +1194,13 @@ struct EditorSession::Impl {
     }
 
     static bool histories_equal(const HistorySnapshot& left, const HistorySnapshot& right) {
-        return left.serialized_project == right.serialized_project &&
-            left.project.source_path == right.project.source_path &&
+        return projects_equal(left, right) &&
             preview_states_equal(left.preview_state, right.preview_state);
+    }
+
+    static bool projects_equal(const HistorySnapshot& left, const HistorySnapshot& right) {
+        return left.serialized_project == right.serialized_project &&
+            left.project.source_path == right.project.source_path;
     }
 
     void update_dirty() {
@@ -1565,10 +1588,16 @@ struct EditorSession::Impl {
         if (project_changed) {
             ++project_revision;
         }
-        const HistorySnapshot after = capture_history();
-        push_history(HistoryEntry{transaction.descriptor, transaction.before_history, after});
+        // The project has not changed since `requested_after` serialized it.
+        project_dirty = requested_after.serialized_project != saved_serialized_project;
+        if (!edit_group.has_value()) {
+            requested_after.preview_state = preview.state();
+            push_history(HistoryEntry{
+                std::move(transaction.descriptor),
+                std::move(transaction.before_history),
+                std::move(requested_after)});
+        }
         active_transaction.reset();
-        update_dirty();
         return SessionResult{true, std::nullopt};
     }
 
@@ -1691,7 +1720,7 @@ EditorSession::EditorSession(EditorSession&&) noexcept = default;
 EditorSession& EditorSession::operator=(EditorSession&&) noexcept = default;
 
 ProjectLoadResult EditorSession::create(const MinimalProjectOptions& options) {
-    if (impl_->active_transaction.has_value()) {
+    if (impl_->editing()) {
         ProjectLoadResult result;
         result.error = make_session_load_error(
             options.project_path,
@@ -1766,6 +1795,7 @@ ProjectLoadResult EditorSession::create(const MinimalProjectOptions& options) {
     // never produce -- keeps the session dirty from birth and makes it impossible
     // for it to look clean over a file that does not exist.
     impl_->saved_serialized_project.clear();
+    impl_->project_file_text.clear();
     impl_->project_dirty = true;
     ++impl_->project_revision;
     ++impl_->runtime_revision;
@@ -1774,7 +1804,7 @@ ProjectLoadResult EditorSession::create(const MinimalProjectOptions& options) {
 }
 
 bool EditorSession::close() {
-    if (impl_->active_transaction.has_value()) {
+    if (impl_->editing()) {
         return false;
     }
 
@@ -1783,6 +1813,7 @@ bool EditorSession::close() {
     impl_->undo_entries.clear();
     impl_->redo_entries.clear();
     impl_->saved_serialized_project.clear();
+    impl_->project_file_text.clear();
     impl_->project_dirty = false;
     // BUMP, never reset. The shell drives its refresh off observed_* counters; a
     // reset to zero would let a stale observed value compare equal and skip the
@@ -1798,7 +1829,7 @@ bool EditorSession::close() {
 }
 
 ProjectLoadResult EditorSession::open(const std::filesystem::path& path) {
-    if (impl_->active_transaction.has_value()) {
+    if (impl_->editing()) {
         ProjectLoadResult result;
         result.error = make_session_load_error(
             path,
@@ -1806,7 +1837,8 @@ ProjectLoadResult EditorSession::open(const std::filesystem::path& path) {
         return result;
     }
 
-    ProjectLoadResult attempted = load_project(path);
+    std::string file_text;
+    ProjectLoadResult attempted = load_project_file(path, &file_text);
     if (!attempted) {
         return attempted;
     }
@@ -1829,6 +1861,7 @@ ProjectLoadResult EditorSession::open(const std::filesystem::path& path) {
     impl_->undo_entries.clear();
     impl_->redo_entries.clear();
     impl_->saved_serialized_project = serialize_project(*impl_->load.project);
+    impl_->project_file_text = std::move(file_text);
     impl_->project_dirty = false;
     ++impl_->project_revision;
     ++impl_->runtime_revision;
@@ -1842,7 +1875,7 @@ ProjectLoadResult EditorSession::reload() {
         result.error = make_session_load_error({}, "no editor project is open");
         return result;
     }
-    if (impl_->active_transaction.has_value()) {
+    if (impl_->editing()) {
         ProjectLoadResult result;
         result.error = make_session_load_error(
             impl_->load.project->source_path,
@@ -1850,7 +1883,9 @@ ProjectLoadResult EditorSession::reload() {
         return result;
     }
 
-    ProjectLoadResult attempted = load_project(impl_->load.project->source_path);
+    std::string file_text;
+    ProjectLoadResult attempted =
+        load_project_file(impl_->load.project->source_path, &file_text);
     if (!attempted) {
         return attempted;
     }
@@ -1887,6 +1922,7 @@ ProjectLoadResult EditorSession::reload() {
     impl_->undo_entries.clear();
     impl_->redo_entries.clear();
     impl_->saved_serialized_project = serialize_project(*impl_->load.project);
+    impl_->project_file_text = std::move(file_text);
     impl_->project_dirty = false;
     ++impl_->project_revision;
     ++impl_->runtime_revision;
@@ -1900,7 +1936,7 @@ SessionResult EditorSession::adopt_runtime_sources() {
             false,
             Impl::make_error(SessionErrorCode::NoProject, "No editor project is open.")};
     }
-    if (impl_->active_transaction.has_value()) {
+    if (impl_->editing()) {
         return SessionResult{
             false,
             Impl::make_error(
@@ -2012,11 +2048,13 @@ SessionResult EditorSession::adopt_runtime_sources() {
     return SessionResult{true, std::nullopt};
 }
 
-ProjectSaveResult EditorSession::save(const std::filesystem::path& path) {
+ProjectSaveResult EditorSession::save(
+    const std::filesystem::path& path,
+    const std::function<bool(const std::filesystem::path&)>& may_replace) {
     if (!impl_->loaded()) {
         return make_save_failure(path, "no editor project is open");
     }
-    if (impl_->active_transaction.has_value()) {
+    if (impl_->editing()) {
         return make_save_failure(path, "cannot save while an edit transaction is active");
     }
     const std::filesystem::path output_path =
@@ -2025,7 +2063,7 @@ ProjectSaveResult EditorSession::save(const std::filesystem::path& path) {
         return make_save_failure(output_path, "the project does not have a source path");
     }
 
-    ProjectSaveResult result = save_project(*impl_->load.project, output_path);
+    ProjectSaveResult result = save_project(*impl_->load.project, output_path, may_replace);
     if (!result) {
         return result;
     }
@@ -2067,6 +2105,7 @@ ProjectSaveResult EditorSession::save(const std::filesystem::path& path) {
         }
     }
     impl_->saved_serialized_project = serialize_project(*impl_->load.project);
+    impl_->project_file_text = impl_->saved_serialized_project;
     impl_->project_dirty = false;
     if (source_changed) {
         ++impl_->project_revision;
@@ -2078,7 +2117,7 @@ ProjectExportResult EditorSession::export_runtime(const ProjectExportOptions& op
     if (!impl_->loaded()) {
         return make_export_failure(options.skeleton_output_path, "no editor project is open");
     }
-    if (impl_->active_transaction.has_value()) {
+    if (impl_->editing()) {
         return make_export_failure(
             options.skeleton_output_path,
             "cannot export while an edit transaction is active");
@@ -2519,8 +2558,63 @@ bool EditorSession::transaction_active() const noexcept {
     return impl_->active_transaction.has_value();
 }
 
-SessionResult EditorSession::undo() {
+SessionResult EditorSession::begin_edit_group() {
+    if (!impl_->loaded()) {
+        return SessionResult{
+            false,
+            Impl::make_error(SessionErrorCode::NoProject, "No editor project is open.")};
+    }
+    if (impl_->editing()) {
+        return SessionResult{
+            false,
+            Impl::make_error(
+                SessionErrorCode::TransactionAlreadyActive,
+                "Cannot begin an edit group while another edit is active.")};
+    }
+    impl_->edit_group = impl_->capture_history();
+    return {};
+}
+
+EditGroupResult EditorSession::end_edit_group(bool keep, std::string label) {
+    EditGroupResult result;
+    if (!impl_->edit_group.has_value()) {
+        result.error = Impl::make_error(
+            SessionErrorCode::InvalidTransaction, "No edit group is active.");
+        return result;
+    }
     if (impl_->active_transaction.has_value()) {
+        result.error = Impl::make_error(
+            SessionErrorCode::TransactionAlreadyActive,
+            "Cannot end an edit group while one of its edits is active.");
+        return result;
+    }
+
+    Impl::HistorySnapshot before = std::move(*impl_->edit_group);
+    impl_->edit_group.reset();
+    Impl::HistorySnapshot after = impl_->capture_history();
+    result.project_changed = !Impl::projects_equal(before, after);
+    result.preview_changed =
+        !preview_states_equal(before.preview_state, after.preview_state);
+    if (!result.project_changed && !result.preview_changed) {
+        return result;
+    }
+    EditDescriptor descriptor;
+    descriptor.label = label.empty() ? "Edit project" : std::move(label);
+    Impl::HistoryEntry entry{std::move(descriptor), std::move(before), std::move(after)};
+    if (keep) {
+        impl_->push_history(std::move(entry));
+    } else {
+        result.error = impl_->apply_history(entry, true).error;
+    }
+    return result;
+}
+
+bool EditorSession::edit_group_active() const noexcept {
+    return impl_->edit_group.has_value();
+}
+
+SessionResult EditorSession::undo() {
+    if (impl_->editing()) {
         return SessionResult{
             false,
             Impl::make_error(
@@ -2548,7 +2642,7 @@ SessionResult EditorSession::revert_last_edit() {
     // `undo()` without the redo push. Same guards, deliberately: a revert during
     // an active transaction is as wrong as an undo during one, and
     // `clear_history()` carries the identical guard.
-    if (impl_->active_transaction.has_value()) {
+    if (impl_->editing()) {
         return SessionResult{
             false,
             Impl::make_error(
@@ -2575,7 +2669,7 @@ SessionResult EditorSession::revert_last_edit() {
 }
 
 SessionResult EditorSession::redo() {
-    if (impl_->active_transaction.has_value()) {
+    if (impl_->editing()) {
         return SessionResult{
             false,
             Impl::make_error(
@@ -2614,7 +2708,7 @@ std::string_view EditorSession::redo_label() const noexcept {
         : std::string_view(impl_->redo_entries.back().descriptor.label);
 }
 void EditorSession::stash_redo_stack() noexcept {
-    if (impl_->active_transaction.has_value()) {
+    if (impl_->editing()) {
         return;
     }
     impl_->stashed_redo = std::move(impl_->redo_entries);
@@ -2622,7 +2716,7 @@ void EditorSession::stash_redo_stack() noexcept {
 }
 
 void EditorSession::restore_stashed_redo() noexcept {
-    if (impl_->active_transaction.has_value()) {
+    if (impl_->editing()) {
         return;
     }
     impl_->redo_entries = std::move(impl_->stashed_redo);
@@ -2634,13 +2728,16 @@ void EditorSession::drop_redo_stash() noexcept {
 }
 
 void EditorSession::clear_history() noexcept {
-    if (impl_->active_transaction.has_value()) {
+    if (impl_->editing()) {
         return;
     }
     impl_->undo_entries.clear();
     impl_->redo_entries.clear();
 }
 
+const std::string& EditorSession::project_file_text() const noexcept {
+    return impl_->project_file_text;
+}
 bool EditorSession::dirty() const noexcept { return impl_->project_dirty; }
 std::uint64_t EditorSession::project_revision() const noexcept {
     return impl_->project_revision;

@@ -15,42 +15,24 @@ Maroow Agent Control allows AI agents to interact with the Maroow 2D animation e
   editor review requests instead of writing files immediately.
 - **Path Whitelisting**: File-write review requests are limited to the project directory,
   the resolved export directory, and temporary paths under `/tmp`.
+- **The `marrow` Command Writes Directly**: It runs the same operations without an
+  editor, saves edits at once and asks nobody. It writes only inside the project's
+  directory and keeps backups. Close the project in the editor before using it: the
+  editor does not notice the change, and its next save overwrites it. See
+  [cli.md](cli.md).
 
 ## Implemented Scope
 
-The dispatcher and MCP facade currently expose the same 49-operation surface.
-`operations.list` is the protocol source of truth for operation category,
-mutation, review, and dry-run metadata.
+The dispatcher and the MCP facade expose the same operations, listed below by
+category. `operations.list` is the protocol source of truth for their category,
+mutation, review, and dry-run metadata, and `marrow help <operation>` prints the
+arguments of one.
 
-The current dispatcher implements inspection ops: `operations.list`,
-`scene.describe`, `bones.list`, `animation.list`, `slots.list`, `skins.list`,
-`attachments.list`, `constraints.list`, `timeline.describe`, `mesh.describe`,
-and `project.diagnostics`.
-
-The current dispatcher implements edit ops: `animation.create`,
-`animation.duplicate`, `animation.rename`, `animation.delete`,
-`timeline.retime_keyframes`, `set_transform`,
-`remove_transform_keyframe`, `set_draw_order_keyframe`,
-`remove_draw_order_keyframe`, `set_event_keyframe`,
-`remove_event_keyframe`, `set_deform_keyframe`, `remove_deform_keyframe`,
-`set_vertex_weights`, `normalize_weights`, `mesh.rebind_weights`,
-`mesh.generate_weights`,
-`set_slot_color_keyframe`,
-`remove_slot_color_keyframe`, `set_attachment_keyframe`,
-`remove_attachment_keyframe`, `edit_ik_constraint`, `edit_path_constraint`,
-`edit_transform_constraint`, `edit_physics_constraint`, `undo`, and `redo`.
-
-The current dispatcher implements management review ops: `save` and
-`export_runtime`, plus import/pack dry-run and review ops:
-`import.spine_json`, `import.spine_atlas`, `import.psd_layers`, and
-`atlas.pack`. These return a review payload and require approval from the
-editor Agent panel before files are written. Import/pack v1 validates and queues
-local targets; actual importer execution remains available through the existing
-CLI/smoke workflows.
-
-The dispatcher implements validation/session ops: `export.preview`,
-`runtime.validate`, `compare_runtime_export`, `agent.permissions.describe`,
-`agent.pause`, `agent.resume`, and `agent.terminate`.
+`save`, `export_runtime`, `import.*` and `atlas.pack` return a review payload and
+require approval from the editor Agent panel before files are written. Of the
+import and pack operations, approval executes only `import.psd_layers`; the others
+validate and queue local targets, and the files come from the command-line tools
+such as `spine_to_marrow`.
 
 There is no separate `move_bone` op - bone motion is expressed as
 `set_transform` keyframes, matching the editor's data model.
@@ -58,14 +40,22 @@ There is no separate `move_bone` op - bone motion is expressed as
 ## MCP Tools
 
 ### Inspection
+- `operations.list`: Lists the operations with their metadata.
 - `scene.describe`: Returns project metadata and skeleton summary.
 - `bones.list`: Lists all bones in the active skeleton.
+- `bones.describe`: Returns every bone with its parent and setup pose, in the units
+  `set_transform` takes, and where that pose puts it in the world: `world` holds the
+  origin and the direction of the bone's x axis, constraints included.
 - `animation.list`: Lists all animation names.
 - `slots.list`: Lists slots, setup attachments, and bound bones.
 - `skins.list`: Lists skins and attachment/constraint counts.
 - `attachments.list`: Lists attachments, optionally filtered by skin and slot.
 - `constraints.list`: Lists IK, path, transform, and physics constraints.
+- `parameters.list`: Lists parameter definitions and groups with preview values.
 - `timeline.describe`: Summarizes authored timelines for one animation.
+- `timeline.keys`: Lists the keys of one animation with their values, optionally
+  filtered by kind, bone and slot. Rotate angles are absolute, as in `set_transform`.
+  `loop_sync` marks a lane that `timeline.set_loop_sync` keeps closed.
 - `mesh.describe`: Summarizes one mesh attachment.
 - `project.diagnostics`: Returns structured project diagnostics. The four legacy
   summary members are preserved with their exact names and types —
@@ -85,22 +75,35 @@ There is no separate `move_bone` op - bone motion is expressed as
   the project, moves a revision, or repairs anything.
 - `export.preview`: Returns resolved export targets without writing files.
 - `runtime.validate`: Builds runtime data and returns diagnostics.
-- `compare_runtime_export`: Exports temporary JSON/binary files under `/tmp`
+- `compare_runtime_export`: Exports JSON/binary files to a temporary directory
   and returns round-trip comparison metrics.
 - `agent.permissions.describe`: Returns pause/termination/review state.
 
 ### Editing
+- `batch`: Applies up to 2000 edit operations as one undo step, or none of them, and
+  reports the keys that differ afterwards. `results`, the answers of the commands
+  themselves, is left out above 20 commands.
 - `animation.create`: Creates an empty animation.
 - `animation.duplicate`: Deep-copies an effective animation under a new name.
 - `animation.rename`: Renames an animation and cascades project references.
 - `animation.delete`: Deletes an animation; deleting the last animation is rejected.
-- `timeline.retime_keyframes`: Atomically retimes up to 4096 typed keys with
-  optional frame snapping. Transform, deform, draw-order, event, slot-color,
-  and slot-attachment keys are supported; same-time events use `ordinal`.
-- `set_transform`: Creates or updates a keyframe. Rotation `angle` is the
-  absolute local value shown in the editor; the project authoring layer converts
-  it to the runtime format's setup-relative rotate key.
+- `animation.set_duration`: Sets an animation's explicit duration, not before its last key.
+- `timeline.retime_keyframes`: Moves up to 4096 keys by one delta, or none of them when
+  one would come before time 0 or reach another key. Transform, deform, draw-order,
+  event, slot-color, slot-attachment and inherit keys are supported; same-time events
+  use `ordinal`.
+- `timeline.scale_key_times`: Scales the times of selected keys about the first or the
+  last of them. A collision rejects the whole call.
+- `timeline.set_interpolation`: Replaces the outgoing easing of selected keys.
+- `timeline.set_curve_mode`: Makes the easing of transform and slot-color keys manual or
+  automatic.
+- `timeline.set_loop_sync`: Keeps a key at the animation's end equal to the one at time
+  zero, per timeline.
+- `set_transform`: Creates or updates a keyframe, with its easing if `interpolation` is
+  given. Rotation `angle` is the absolute local value shown in the editor; the project
+  authoring layer converts it to the runtime format's setup-relative rotate key.
 - `remove_transform_keyframe`: Removes a keyframe at a given time.
+- `set_inherit_keyframe` / `remove_inherit_keyframe`: Edits stepped bone inherit timelines.
 - `set_draw_order_keyframe`: Creates or replaces a full-slot-stack draw-order keyframe.
 - `remove_draw_order_keyframe`: Removes a draw-order keyframe at a given time.
 - `set_event_keyframe` / `remove_event_keyframe`: Edits event timelines.
@@ -151,6 +154,11 @@ There is no separate `move_bone` op - bone motion is expressed as
 - `edit_path_constraint`: Modifies path constraint properties.
 - `edit_transform_constraint`: Modifies transform constraint properties.
 - `edit_physics_constraint`: Modifies physics constraint properties.
+- `constraint.rename` / `constraint.delete`: Renames or deletes a constraint and updates
+  the skins that name it.
+- `parameter.set`: Sets a parameter's preview value; the project does not change.
+- `deformer.create`, `keyform.capture`, `expression.create`, `lip_sync.map`: Author
+  deformers, their keyforms, expressions and lip-sync mappings.
 - `undo` / `redo`: Navigates the edit history.
 
 ### Management
@@ -172,17 +180,18 @@ copy and does not modify the project or undo history.
 {"op":"animation.duplicate","args":{"source":"idle","name":"idle_variant","dry_run":true}}
 ```
 
-`timeline.retime_keyframes` applies one atomic delta to all selectors. The
-optional `snap` flag defaults to `true`; `frames_per_second` defaults to the
-project timeline FPS. An event selector's zero-based `ordinal` distinguishes
-events that share the same time.
+`timeline.retime_keyframes` applies one atomic delta to all selectors. A delta that
+another key or time 0 leaves no room for is refused with `invalid_request`, and the
+message names the largest one that fits; only a drag in the editor stops there by itself.
+The optional `snap` flag defaults to `false`; `frames_per_second`, which only `snap` uses,
+defaults to the project timeline FPS. An event selector's zero-based `ordinal`
+distinguishes events that share the same time.
 
 ```json
 {
   "op": "timeline.retime_keyframes",
   "args": {
     "delta": 0.05,
-    "snap": false,
     "keys": [
       {
         "kind": "transform",

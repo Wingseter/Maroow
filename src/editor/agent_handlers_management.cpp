@@ -1,12 +1,15 @@
 #include "agent_dispatch_internal.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 #include "marrow/editor/psd_reimport_plan.hpp"
+#include "project_backup.hpp"
 
 #if defined(_WIN32)
 #include <process.h>
@@ -54,6 +57,187 @@ std::filesystem::path unique_staging_directory(const std::filesystem::path& root
 #endif
     return root /
         ("plan-" + std::to_string(pid) + "-" + std::to_string(++sequence));
+}
+
+/// @brief Whether `path` is under `directory` once every link on the way is followed.
+bool is_inside(const std::filesystem::path& path, const std::filesystem::path& directory) {
+    std::error_code error;
+    if (std::filesystem::is_symlink(path, error) && !std::filesystem::exists(path, error)) {
+        return false;
+    }
+    const std::filesystem::path real_path = std::filesystem::weakly_canonical(path, error);
+    if (error) {
+        return false;
+    }
+    const std::filesystem::path real_directory =
+        std::filesystem::weakly_canonical(directory, error);
+    return !error && path_is_within(real_path, real_directory);
+}
+
+bool is_same_file(const std::filesystem::path& left, const std::filesystem::path& right) {
+    std::error_code error;
+    return absolute_normalized(left) == absolute_normalized(right) ||
+        std::filesystem::equivalent(left, right, error);
+}
+
+json::Value path_values(const std::vector<std::filesystem::path>& paths) {
+    json::Value::Array values;
+    values.reserve(paths.size());
+    for (const std::filesystem::path& path : paths) {
+        values.push_back(string_value(absolute_normalized(path).string()));
+    }
+    return array_value(std::move(values));
+}
+
+/// @brief Writes the project now. Whatever the target held before is in a backup by then.
+AgentDispatchResult save_directly(
+    EditorSession& session,
+    const json::Value* args,
+    const OperationSpec& operation) {
+    const auto refuse = [&](std::string message, std::string code) {
+        return make_error(std::move(message), operation.name, &operation, std::move(code));
+    };
+    const json::Value* path = args != nullptr ? json::find_member(*args, "path") : nullptr;
+    if (path != nullptr && (!path->is_string() || path->as_string().empty())) {
+        return refuse("save path must be a file name.", "invalid_request");
+    }
+    const std::filesystem::path source = absolute_normalized(session.project()->source_path);
+    const std::filesystem::path target =
+        path != nullptr ? absolute_normalized(path->as_string()) : source;
+    const std::string name = target.string();
+    if (target.extension() != ".marrow") {
+        return refuse(
+            "A project is saved to a .marrow file; " + name + " is not one.", "invalid_request");
+    }
+    std::error_code error;
+    const std::filesystem::path directory = source.parent_path();
+    if (!is_inside(target, directory)) {
+        return refuse(
+            name + " is not in the project's directory, " + directory.string() + ".",
+            "forbidden_path");
+    }
+    if (std::find(target.begin(), target.end(), detail::kBackupDirectoryName) != target.end()) {
+        return refuse(name + " is among the backups.", "forbidden_path");
+    }
+    if (std::filesystem::is_symlink(target, error)) {
+        return refuse(
+            name + " is a symbolic link, and saving would replace it. Name the file it points to.",
+            "forbidden_path");
+    }
+
+    const bool exists = std::filesystem::exists(target, error);
+    const std::optional<std::string> replaced = detail::read_file_bytes(target);
+    if (exists && !replaced.has_value()) {
+        return refuse(
+            name + " cannot be read, so it cannot be backed up. Nothing was written.",
+            "backup_failed");
+    }
+    const std::string& expected = session.project_file_text();
+    if (is_same_file(target, source) && !expected.empty() && replaced != expected) {
+        return refuse(
+            name + " changed on disk after it was loaded. Nothing was written.",
+            "project_changed_on_disk");
+    }
+    detail::BackupResult backup;
+    if (replaced.has_value()) {
+        backup = detail::keep_replaced_version(target, *replaced);
+        if (!backup.error.empty()) {
+            return refuse(
+                "Backing up " + name + " failed: " + backup.error + ". Nothing was written.",
+                "backup_failed");
+        }
+    }
+    bool changed = false;
+    const ProjectSaveResult saved = session.save(target, [&](const std::filesystem::path& path) {
+        // Another program had time to write the file since it was read.
+        changed = detail::read_file_bytes(path) != replaced;
+        return !changed;
+    });
+    if (changed) {
+        return refuse(
+            name + " changed on disk while it was being saved. Nothing was written.",
+            "project_changed_on_disk");
+    }
+    if (!saved) {
+        return refuse(
+            saved.error.has_value() ? saved.error->format() : "The project was not saved.",
+            "save_failed");
+    }
+    // Should this copy fail, the next save finds a file it does not know and keeps it as a
+    // version of the user's. The save itself stands.
+    static_cast<void>(detail::keep_written_version(target, session.project_file_text()));
+    return make_success(
+        "Project saved.",
+        operation.name,
+        &operation,
+        object_value(
+            {{"path", string_value(name)},
+             {"backup",
+              replaced.has_value() ? string_value(backup.path.string()) : json::Value()}}));
+}
+
+/// @brief Exports now, into the project's directory and never onto what the project reads.
+AgentDispatchResult export_directly(
+    EditorSession& session,
+    bool binary_output,
+    const OperationSpec& operation) {
+    const ProjectData& project = *session.project();
+    const std::filesystem::path directory =
+        absolute_normalized(project.source_path).parent_path();
+    const std::filesystem::path skeleton = project.resolved_export_skeleton_path();
+    std::vector<std::filesystem::path> sources = project.resolved_atlas_paths();
+    std::vector<std::filesystem::path> outputs{skeleton};
+    ProjectExportOptions options;
+    if (binary_output) {
+        options.binary_output_path = project.resolved_export_binary_path();
+        outputs.push_back(*options.binary_output_path);
+    }
+    for (const std::filesystem::path& atlas : sources) {
+        outputs.push_back(skeleton.parent_path() / atlas.filename());
+    }
+    sources.push_back(project.resolved_skeleton_path());
+    for (const std::filesystem::path& output : outputs) {
+        const std::string name = absolute_normalized(output).string();
+        if (!is_inside(output, directory)) {
+            return make_error(
+                "The export would write " + name + ", which is not in the project's directory, " +
+                    directory.string() + ".",
+                operation.name,
+                &operation,
+                "forbidden_path");
+        }
+        for (const std::filesystem::path& source : sources) {
+            if (is_same_file(output, source)) {
+                return make_error(
+                    "The export would overwrite " + name +
+                        ", which the project itself is built from. Set another export directory.",
+                    operation.name,
+                    &operation,
+                    "forbidden_path");
+            }
+        }
+    }
+
+    const ProjectExportResult exported = session.export_runtime(options);
+    if (!exported) {
+        return make_error(
+            exported.error.has_value() ? exported.error->format() : "The export failed.",
+            operation.name,
+            &operation,
+            "export_failed");
+    }
+    return make_success(
+        "Runtime assets exported.",
+        operation.name,
+        &operation,
+        object_value(
+            {{"skeleton", string_value(absolute_normalized(exported.path).string())},
+             {"binary",
+              exported.binary_path.has_value()
+                  ? string_value(absolute_normalized(*exported.binary_path).string())
+                  : json::Value()},
+             {"atlases", path_values(exported.atlas_paths)},
+             {"textures", path_values(exported.texture_paths)}}));
 }
 
 } // namespace
@@ -159,7 +343,8 @@ AgentDispatchResult handle_management_operation(
     const OperationSpec* spec = &operation;
 
     if (op == "operations.list") {
-        return make_success("Operations listed", op, spec, operation_specs_value());
+        return make_success(
+            "Operations listed", op, spec, operation_specs_value(context.write_policy));
     }
 
     if (op == "agent.permissions.describe") {
@@ -167,7 +352,9 @@ AgentDispatchResult handle_management_operation(
         permissions.emplace("paused", bool_value(control.paused));
         permissions.emplace("terminated", bool_value(control.terminated));
         permissions.emplace("local_only", bool_value(true));
-        permissions.emplace("review_required_for_file_writes", bool_value(true));
+        permissions.emplace(
+            "review_required_for_file_writes",
+            bool_value(context.write_policy == AgentWritePolicy::Review));
         permissions.emplace("current_op", string_value(control.current_operation));
         permissions.emplace("last_result", string_value(control.last_result));
         permissions.emplace("pending_reviews", number_value(control.review_queue.size()));
@@ -208,6 +395,19 @@ AgentDispatchResult handle_management_operation(
     const ProjectData& project = *session.project();
 
     if (op == "save") {
+        const json::Value* args = command_args(cmd);
+        if (context.write_policy == AgentWritePolicy::DirectInProject) {
+            AgentDispatchResult saved = save_directly(session, args, operation);
+            saved.requires_review = false;
+            return saved;
+        }
+        if (args != nullptr && json::find_member(*args, "path") != nullptr) {
+            return make_error(
+                "save takes no path here: the editor saves the project to its own file.",
+                op,
+                spec,
+                "unsupported");
+        }
         return enqueue_review(
             context,
             op,
@@ -221,6 +421,11 @@ AgentDispatchResult handle_management_operation(
     if (op == "export_runtime") {
         const json::Value* args = command_args(cmd);
         const bool binary_output = bool_arg(args, "binary");
+        if (context.write_policy == AgentWritePolicy::DirectInProject) {
+            AgentDispatchResult exported = export_directly(session, binary_output, operation);
+            exported.requires_review = false;
+            return exported;
+        }
         return enqueue_review(
             context,
             op,

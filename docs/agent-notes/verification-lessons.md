@@ -116,8 +116,8 @@ Two measured instances, in two different documents:
 
 - `docs/root1/discription.md:59-60` open *"MAR-182는 2026-08-30에 … 완료했다"* and
   then state *"64-operation Agent/MCP surface는 모두 그대로다"*. The **date**
-  anchors them. The registry is 66 today; overwriting the 64 would make the
-  sentence claim MAR-182 shipped against a 66-operation surface, which is false.
+  anchors them. The registry has grown since; overwriting the 64 with today's
+  total would make the sentence claim MAR-182 shipped against it, which is false.
 - `AGENTS.md:500` — *"250 objects and 22/22"* — sits inside a **durable** entry,
   narrating MAR-186's review incident. `ctest` is **23** today. The **narrated
   event** anchors it; the number is correct for the moment it describes.

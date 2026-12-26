@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -115,6 +116,15 @@ struct SessionResult {
     explicit operator bool() const noexcept { return !error.has_value(); }
 };
 
+/// @brief How the session differed from the start of an edit group when the group ended.
+struct EditGroupResult {
+    bool project_changed{false};
+    bool preview_changed{false};
+    std::optional<SessionError> error;
+
+    explicit operator bool() const noexcept { return !error.has_value(); }
+};
+
 /**
  * @brief One animation-catalog mutation owned by EditorSession.
  *
@@ -208,9 +218,12 @@ public:
      *
      * Writes through a temporary file and an atomic rename, and rebases every
      * project-relative reference so a Save As into another directory produces a
-     * project that still opens. See `rebase_project_paths`.
+     * project that still opens. See `rebase_project_paths`. `may_replace` is
+     * `save_project`'s.
      */
-    ProjectSaveResult save(const std::filesystem::path& path = {});
+    ProjectSaveResult save(
+        const std::filesystem::path& path = {},
+        const std::function<bool(const std::filesystem::path&)>& may_replace = {});
     /**
      * @brief Exports the current authored runtime bundle.
      */
@@ -340,6 +353,29 @@ public:
     EditTransaction begin_edit(EditDescriptor descriptor);
     bool transaction_active() const noexcept;
 
+    /**
+     * @brief Starts a group: every edit until `end_edit_group()` is kept or undone as one.
+     *
+     * Edits inside the group take effect at once but record no history. Whatever a
+     * transaction blocks because it replaces the project or uses the history, such as
+     * undo, save and reload, is blocked until the group ends.
+     *
+     * @return Failure when no project is open or an edit or another group is active.
+     */
+    SessionResult begin_edit_group();
+    /**
+     * @brief Ends the group.
+     *
+     * With `keep` the edits become one undo entry named `label`, or none when nothing
+     * differs. Without it the project, runtime and preview return to where the group
+     * began, and both history stacks are as they were.
+     *
+     * @return What had changed, also when it was undone. Failure when no group is
+     *         active, one of its edits is still active, or the state cannot be restored.
+     */
+    EditGroupResult end_edit_group(bool keep, std::string label = {});
+    bool edit_group_active() const noexcept;
+
     SessionResult undo();
     SessionResult redo();
     bool can_undo() const noexcept;
@@ -399,6 +435,13 @@ public:
     void clear_history() noexcept;
 
     bool dirty() const noexcept;
+    /**
+     * @brief The project file's text as this session last read or wrote it.
+     *
+     * Empty for a project that was never on disk. When the file holds anything else,
+     * somebody else wrote it since.
+     */
+    const std::string& project_file_text() const noexcept;
     std::uint64_t project_revision() const noexcept;
     std::uint64_t runtime_revision() const noexcept;
     std::uint64_t preview_revision() const noexcept;

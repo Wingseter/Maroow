@@ -1,15 +1,183 @@
 #include "agent_dispatch_internal.hpp"
 
+#include <cmath>
+#include <cstddef>
 #include <filesystem>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "marrow/editor/diagnostics.hpp"
 #include "marrow/runtime/animation_compare.hpp"
 
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace marrow::editor::agent_detail {
+
+namespace {
+
+/// @brief A new directory that no other call, in any process, writes to. Empty path on failure.
+class TemporaryDirectory {
+public:
+    TemporaryDirectory() {
+#if defined(_WIN32)
+        const long long pid = static_cast<long long>(_getpid());
+#else
+        const long long pid = static_cast<long long>(::getpid());
+#endif
+        std::error_code error;
+        const std::filesystem::path root = std::filesystem::temp_directory_path(error);
+        for (int attempt = 0; !error && attempt < 1000; ++attempt) {
+            const std::filesystem::path candidate = root /
+                ("marrow-compare-" + std::to_string(pid) + "-" + std::to_string(attempt));
+            if (std::filesystem::create_directory(candidate, error)) {
+                path_ = candidate;
+                return;
+            }
+        }
+    }
+    ~TemporaryDirectory() {
+        std::error_code ignored;
+        if (!path_.empty()) {
+            std::filesystem::remove_all(path_, ignored);
+        }
+    }
+    TemporaryDirectory(const TemporaryDirectory&) = delete;
+    TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
+
+    const std::filesystem::path& path() const { return path_; }
+
+private:
+    std::filesystem::path path_;
+};
+
+json::Value bone_setup_value(
+    const marrow::runtime::SkeletonData& skeleton,
+    const marrow::runtime::BoneData& bone) {
+    const marrow::runtime::BoneTransform& setup = bone.setup_pose;
+    json::Value::Object object;
+    object.emplace("name", string_value(bone.name));
+    object.emplace(
+        "parent",
+        bone.parent_index.has_value()
+            ? string_value(skeleton.bones()[*bone.parent_index].name)
+            : json::Value());
+    object.emplace("x", runtime_number_value({setup.x}));
+    object.emplace("y", runtime_number_value({setup.y}));
+    object.emplace("rotation", runtime_number_value({setup.rotation}));
+    if (setup.scale_x != 1.0F) {
+        object.emplace("scale_x", runtime_number_value({setup.scale_x}));
+    }
+    if (setup.scale_y != 1.0F) {
+        object.emplace("scale_y", runtime_number_value({setup.scale_y}));
+    }
+    if (setup.shear_x != 0.0F) {
+        object.emplace("shear_x", runtime_number_value({setup.shear_x}));
+    }
+    if (setup.shear_y != 0.0F) {
+        object.emplace("shear_y", runtime_number_value({setup.shear_y}));
+    }
+    if (bone.inherit != marrow::runtime::BoneInherit::Normal) {
+        object.emplace(
+            "inherit", string_value(std::string(inherit_mode_json_key(bone.inherit))));
+    }
+    return object_value(std::move(object));
+}
+
+/// @brief The setup pose as it is drawn: with the constraints, and with the preview skins.
+std::vector<marrow::runtime::BoneWorldTransform> setup_pose_in_world(
+    const EditorSession& session) {
+    // The data outlives the skeleton, which therefore does not own it.
+    marrow::runtime::Skeleton skeleton(std::shared_ptr<const marrow::runtime::SkeletonData>(
+        std::shared_ptr<const void>{}, session.runtime_data()));
+    const std::vector<std::string>& skins = session.preview_state().skin_names;
+    (void)skeleton.set_skin_composition(
+        std::vector<std::string_view>(skins.begin(), skins.end()));
+    skeleton.set_to_setup_pose();
+    const auto bones = skeleton.bone_world_transforms();
+    return {bones.begin(), bones.end()};
+}
+
+/// @brief Where a bone starts and which way its x axis points, without the noise of the sums.
+json::Value bone_world_value(const marrow::runtime::BoneWorldTransform& bone) {
+    const auto rounded = [](double value) {
+        return number_value(std::round(value * 1e3) / 1e3 + 0.0);
+    };
+    constexpr double kDegreesPerRadian = 57.295779513082320876;
+    return object_value(
+        {{"x", rounded(bone.world_x)},
+         {"y", rounded(bone.world_y)},
+         {"rotation", rounded(std::atan2(bone.c, bone.a) * kDegreesPerRadian)}});
+}
+
+AgentDispatchResult timeline_keys(
+    const marrow::runtime::SkeletonData& skeleton,
+    const ProjectData& project,
+    const json::Value* args,
+    const OperationSpec& operation) {
+    const auto animation_name =
+        args != nullptr ? string_arg(*args, "animation") : std::nullopt;
+    if (!animation_name.has_value()) {
+        return make_error(
+            "timeline.keys requires animation string.", operation.name, &operation);
+    }
+    TimelineLaneFilter filter;
+    for (const auto& [name, member] :
+         {std::pair{"kind", &filter.kind},
+          std::pair{"bone", &filter.bone},
+          std::pair{"slot", &filter.slot}}) {
+        *member = string_arg(*args, name);
+        if (!member->has_value() && json::find_member(*args, name) != nullptr) {
+            return make_error(
+                std::string("timeline.keys ") + name + " must be a string.",
+                operation.name,
+                &operation);
+        }
+    }
+    const json::Value* include_offsets = json::find_member(*args, "include_offsets");
+    if (include_offsets != nullptr && !include_offsets->is_boolean()) {
+        return make_error(
+            "timeline.keys include_offsets must be a boolean.", operation.name, &operation);
+    }
+    filter.include_offsets = bool_arg(args, "include_offsets");
+    if (filter.kind.has_value() && !timeline_lane_kind_known(*filter.kind)) {
+        return make_error(
+            "Unknown timeline key kind: " + std::string(*filter.kind) +
+                ". Use transform, inherit, slot_attachment, slot_color, deform, draw_order "
+                "or event.",
+            operation.name,
+            &operation);
+    }
+
+    const auto* animation = skeleton.find_animation(*animation_name);
+    std::string missing;
+    if (animation == nullptr) {
+        missing = "Animation not found: " + std::string(*animation_name);
+    } else if (filter.bone.has_value() && !skeleton.find_bone_index(*filter.bone).has_value()) {
+        missing = "Bone not found: " + std::string(*filter.bone);
+    } else if (filter.slot.has_value() && !skeleton.find_slot_index(*filter.slot).has_value()) {
+        missing = "Slot not found: " + std::string(*filter.slot);
+    }
+    if (!missing.empty()) {
+        return make_error(std::move(missing), operation.name, &operation, "not_found");
+    }
+
+    return make_success(
+        "Timeline keys listed",
+        operation.name,
+        &operation,
+        timeline_keys_value(skeleton, project, *animation, filter));
+}
+
+} // namespace
 
 AgentDispatchResult handle_inspection_operation(
     AgentCommandContext& context,
@@ -106,12 +274,18 @@ AgentDispatchResult handle_inspection_operation(
         }
         const json::Value* args = command_args(cmd);
         const bool binary_output = bool_arg(args, "binary", true);
+        const TemporaryDirectory directory;
+        if (directory.path().empty()) {
+            return make_error(
+                "Runtime comparison could not create a temporary directory.",
+                op,
+                spec,
+                "export_failed");
+        }
         ProjectExportOptions options;
-        options.skeleton_output_path =
-            std::filesystem::path("/tmp/marrow_agent_compare_runtime.mskl");
+        options.skeleton_output_path = directory.path() / "compare.mskl";
         if (binary_output) {
-            options.binary_output_path =
-                std::filesystem::path("/tmp/marrow_agent_compare_runtime.mbin");
+            options.binary_output_path = directory.path() / "compare.mbin";
         }
         const auto export_result = marrow::editor::export_runtime_assets(
             project,
@@ -134,7 +308,6 @@ AgentDispatchResult handle_inspection_operation(
         }
 
         json::Value::Object summary;
-        summary.emplace("json_path", string_value(export_result.path.string()));
         summary.emplace("binary", bool_value(binary_output));
         summary.emplace("bone_count", number_value(json_runtime.skeleton_data->bones().size()));
         summary.emplace("slot_count", number_value(json_runtime.skeleton_data->slots().size()));
@@ -166,9 +339,6 @@ AgentDispatchResult handle_inspection_operation(
                     spec,
                     "validation_failed");
             }
-            summary.emplace(
-                "binary_path",
-                string_value(export_result.binary_path->string()));
             file_error.clear();
             const auto binary_size =
                 std::filesystem::file_size(*export_result.binary_path, file_error);
@@ -231,6 +401,18 @@ AgentDispatchResult handle_inspection_operation(
         return make_success("Bones listed", op, spec, array_value(std::move(bones_arr)));
     }
 
+    if (op == "bones.describe") {
+        const auto world = setup_pose_in_world(session);
+        json::Value::Array bones;
+        bones.reserve(skeleton.bones().size());
+        for (std::size_t index = 0U; index < skeleton.bones().size(); ++index) {
+            json::Value bone = bone_setup_value(skeleton, skeleton.bones()[index]);
+            bone.as_object().emplace("world", bone_world_value(world[index]));
+            bones.push_back(std::move(bone));
+        }
+        return make_success("Bones described", op, spec, array_value(std::move(bones)));
+    }
+
     if (op == "animation.list") {
         json::Value::Array anim_arr;
         for (const auto& anim : skeleton.animations()) {
@@ -270,6 +452,10 @@ AgentDispatchResult handle_inspection_operation(
             op,
             spec,
             timeline_description_value(skeleton, project, *animation_name));
+    }
+
+    if (op == "timeline.keys") {
+        return timeline_keys(skeleton, project, command_args(cmd), operation);
     }
 
     if (op == "mesh.describe") {

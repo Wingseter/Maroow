@@ -8,7 +8,7 @@
 #include <SDL3/SDL_opengl.h>
 #include <SDL3/SDL_opengl_glext.h>
 
-namespace marrow::tests {
+namespace marrow::renderer::internal {
 
 namespace {
 
@@ -106,4 +106,4 @@ GpuReadbackResult read_sokol_rgba8_image(
     return result;
 }
 
-} // namespace marrow::tests
+} // namespace marrow::renderer::internal

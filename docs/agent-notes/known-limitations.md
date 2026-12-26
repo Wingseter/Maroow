@@ -133,6 +133,9 @@ work to do should read **E**, not **E ∪ I**.
 | L-E14 | New writes `active_animation: "idle"` for a rig that may have no `idle` clip | 181 |
 | L-E15 | MAR-187's Fix button was **off-window** until F1 found it — a default `Selectable` spans the content region, so the `SameLine()` button landed past the right edge, unreachable by mouse. Fixed; recorded because every UI-free case passed the whole time | 187 |
 | L-E16 | **A pixel-only PSD edit is not stale.** Same layers, same classification, same digest; the reimport proceeds and the new pixels ship | 190 |
+| L-E17 | **Region art is drawn upside down.** World y points up in the viewport and in `marrow render`, but `src/renderer/module.cpp:2087-2098` and `:3175-3186` give the corner with the smallest y the top row of the image. Seen with an arm region whose upper half is red and lower half green: green came out above red. A Spine region attachment does the same after import, because `build_region_quad` and its uvs (`src/runtime/spine_import.cpp:1099`, `:1670`) pair them the same way; Spine meshes keep their own uvs and are right. A PSD import is upside down as a whole, because its layer positions keep y pointing down (`src/editor/psd_import.cpp:972`, `:1125`) | `marrow render`, 2026-12-25 |
+| L-E18 | **Atlas regions packed with `rotate` show the wrong pixels.** The loader reads `rotate_degrees` (`src/runtime/atlas.cpp:322`) and nothing in the renderer uses it. Seen in the Spine owl example, whose leaves 2, 3, 5 and 7 and third tail feather show other parts of the atlas; `"rotate": 90` on every region of `player_idle.matl` leaves the image byte-identical | `marrow render`, 2026-12-25 |
+| L-E19 | **Parts that a rig hides in its setup pose are shown.** `Skeleton::apply_active_skin_attachments` (`src/runtime/skeleton_skin.cpp`) puts a skin's only attachment into a slot whose setup attachment is empty. Seen in the Spine spineboy example, which opens behind its portal and with the crosshair, although `slots.list` gives both slots an empty setup attachment; emptying the one of `arm_l` in `player_idle.mskl` leaves the image byte-identical | `marrow render`, 2026-12-25 |
 
 ## F — permanently open
 
@@ -147,8 +150,8 @@ work to do should read **E**, not **E ∪ I**.
 | L# | Limitation | Recorded by |
 |---|---|---|
 | L-G1 | **Photoshop's real layer-record order is unverifiable here and requires Photoshop.** MAR-191's **O1** measured the half that *is* measurable — the importer **refuses** the inverse record order by exact message, over-determined by a second guard — which settles what would happen, not what Photoshop emits. The row stays open and stays class **G**. If the real order is the inverse, a group-bearing real PSD produces a planning error and the user sees MAR-190's planning-failure path (N4) reporting the parser's own message — contained, not removed. The parser requires each group's `lsct` 1/2 header before its children and the `lsct` 3 divider after; both fixtures and the synthesiser are authored that way. This is a **G**, not a macOS limitation — no future agent story can close it | 188, 190 |
-| L-G2 | The MCP client half (`tools/mcp/test_client.py`) is hand-run and not in CTest; it needs a live editor with the agent socket listening | 185, 189, 191 |
-| L-G3 | This host cannot create a Metal device for the headless renderer, so `marrow_renderer_sample` is exercised with `--skip-render` and no frame is rendered | 191 |
+| L-G2 | The MCP client half (`tools/mcp/test_client.py`) is hand-run and not in CTest. It needs the agent socket, not a window: on 2026-12-25 it passed against a small program that opens a project in an `EditorSession`, starts `AgentSocketServer` and calls `drain_commands` in a loop | 185, 189, 191, corrected 2026-12-25 |
+| L-G3 | A process without GPU access, as in some sandboxes, cannot create a Metal device: `marrow render` then answers `render_unavailable`, and `marrow_renderer_sample` needs `--skip-render`. This row used to say so of the whole host; measured on 2026-12-25, both draw offscreen here | 191, corrected by `marrow render` |
 | L-G4 | A real cross-device rename needs a second volume; this machine has one | 180, 189 |
 | L-G5 | The interactive frame body and the window host need a real display session; `run_headless_smoke` returns before a window host is created | 182 |
 
@@ -173,7 +176,8 @@ work to do should read **E**, not **E ∪ I**.
 
 ## The count, and where it disagrees with its own prediction
 
-**86 rows in 8 classes** — A 15, B 18, C 10, D 5, E 16, F 3, G 5, I 14 —
+**86 rows in 8 classes** — A 15, B 18, C 10, D 5, E 16, F 3, G 5, I 14, before
+L-E17 to L-E19 were added on 2026-12-25 —
 against a pre-registered **73 in 8 classes** (A 12, B 11, C 9, D 4, E 22, F 3,
 G 5, H 7). The prediction was made against **74 bullets in 8 sections**; the
 sweep ran against **84 in 9**, because MAR-189 landed in between. Reported as a

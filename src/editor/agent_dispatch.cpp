@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -30,6 +31,7 @@ constexpr OperationSpec kOperationSpecs[] = {
     {"operations.list", "inspection", false, false, false, false, &handle_management_operation},
     {"scene.describe", "inspection", false, false, false, true, &handle_inspection_operation},
     {"bones.list", "inspection", false, false, false, true, &handle_inspection_operation},
+    {"bones.describe", "inspection", false, false, false, true, &handle_inspection_operation},
     {"animation.list", "inspection", false, false, false, true, &handle_inspection_operation},
     {"slots.list", "inspection", false, false, false, true, &handle_inspection_operation},
     {"skins.list", "inspection", false, false, false, true, &handle_inspection_operation},
@@ -37,6 +39,7 @@ constexpr OperationSpec kOperationSpecs[] = {
     {"constraints.list", "inspection", false, false, false, true, &handle_inspection_operation},
     {"parameters.list", "inspection", false, false, false, true, &handle_parameter_operation},
     {"timeline.describe", "inspection", false, false, false, true, &handle_inspection_operation},
+    {"timeline.keys", "inspection", false, false, false, true, &handle_inspection_operation},
     {"mesh.describe", "inspection", false, false, false, true, &handle_inspection_operation},
     {"project.diagnostics", "inspection", false, false, false, true, &handle_inspection_operation},
     {"export.preview", "validation", false, false, false, true, &handle_inspection_operation},
@@ -48,6 +51,7 @@ constexpr OperationSpec kOperationSpecs[] = {
     {"agent.terminate", "management", false, false, false, false, &handle_management_operation},
     {"undo", "edit", true, false, false, true, &handle_editing_operation},
     {"redo", "edit", true, false, false, true, &handle_editing_operation},
+    {"batch", "edit", true, false, true, true, &handle_batch_operation},
     {"parameter.set", "edit", true, false, true, true, &handle_parameter_operation},
     {"deformer.create", "edit", true, false, true, true, &handle_parameter_operation},
     {"keyform.capture", "edit", true, false, true, true, &handle_parameter_operation},
@@ -129,6 +133,23 @@ json::Value number_value(std::size_t value) {
 
 json::Value number_value(double value) {
     return json::Value(value, {});
+}
+
+json::Value runtime_number_value(std::initializer_list<float> terms) {
+    double value = 0.0;
+    double error = 0.0;
+    for (const float term : terms) {
+        const float magnitude = std::abs(term);
+        const float next = std::nextafter(magnitude, std::numeric_limits<float>::infinity());
+        value += static_cast<double>(term);
+        error += (static_cast<double>(next) - static_cast<double>(magnitude)) / 2.0;
+    }
+    double scale = 1.0;
+    while (scale < 1e6 && std::abs(std::round(value * scale) / scale - value) > error) {
+        scale *= 10.0;
+    }
+    // Adding zero turns a negative zero into a plain one.
+    return number_value(std::round(value * scale) / scale + 0.0);
 }
 
 json::Value bool_value(bool value) {
@@ -272,31 +293,21 @@ std::optional<marrow::runtime::Interpolation> interpolation_arg(
     if (value == nullptr || value->is_null()) {
         return marrow::runtime::Interpolation::linear();
     }
-    if (value->is_string()) {
-        if (value->as_string() == "linear") {
-            return marrow::runtime::Interpolation::linear();
-        }
-        if (value->as_string() == "stepped") {
-            return marrow::runtime::Interpolation::stepped();
-        }
-        *error_out = "interpolation must be linear, stepped, or a 4-number bezier array.";
+    marrow::runtime::InterpolationKind kind = marrow::runtime::InterpolationKind::Linear;
+    std::array<double, 4> points{};
+    if (!interpolation_request_arg(args, name, &kind, &points, error_out)) {
         return std::nullopt;
     }
-    if (!value->is_array() || value->as_array().size() != 4U) {
-        *error_out = "interpolation must be linear, stepped, or a 4-number bezier array.";
-        return std::nullopt;
-    }
-    double coordinates[4] = {};
-    for (std::size_t index = 0; index < 4U; ++index) {
-        const json::Value& coordinate = value->as_array()[index];
-        if (!coordinate.is_number()) {
-            *error_out = "bezier interpolation values must be numbers.";
-            return std::nullopt;
-        }
-        coordinates[index] = coordinate.as_number();
+    switch (kind) {
+    case marrow::runtime::InterpolationKind::Linear:
+        return marrow::runtime::Interpolation::linear();
+    case marrow::runtime::InterpolationKind::Stepped:
+        return marrow::runtime::Interpolation::stepped();
+    case marrow::runtime::InterpolationKind::CubicBezier:
+        break;
     }
     return marrow::runtime::Interpolation::cubic_bezier(
-        coordinates[0], coordinates[1], coordinates[2], coordinates[3]);
+        points[0], points[1], points[2], points[3]);
 }
 
 bool timeline_lane_selectors_arg(
@@ -441,7 +452,7 @@ bool interpolation_request_arg(
     std::array<double, 4>* control_points_out,
     std::string* error_out) {
     const std::string missing = std::string(name) +
-        " is required and must be linear, stepped, ease, ease_in, ease_out, "
+        " must be linear, stepped, ease, ease_in, ease_out, "
         "ease_in_out, or a 4-number bezier array.";
     const json::Value* value = json::find_member(args, name);
     if (value == nullptr || value->is_null()) {
@@ -740,7 +751,7 @@ void append_activity(AgentControlState& control, AgentDispatchResult* result) {
     }
 }
 
-json::Value operation_specs_value() {
+json::Value operation_specs_value(AgentWritePolicy write_policy) {
     json::Value::Array operations;
     operations.reserve(std::size(kOperationSpecs));
     for (const OperationSpec& spec : kOperationSpecs) {
@@ -748,7 +759,9 @@ json::Value operation_specs_value() {
         object.emplace("name", string_value(std::string(spec.name)));
         object.emplace("category", string_value(std::string(spec.category)));
         object.emplace("mutating", bool_value(spec.mutating));
-        object.emplace("requires_review", bool_value(spec.requires_review));
+        const bool written_directly = write_policy == AgentWritePolicy::DirectInProject &&
+            (spec.name == "save" || spec.name == "export_runtime");
+        object.emplace("requires_review", bool_value(spec.requires_review && !written_directly));
         object.emplace("dry_run_supported", bool_value(spec.dry_run_supported));
         operations.push_back(object_value(std::move(object)));
     }
@@ -1011,13 +1024,7 @@ json::Value timeline_description_value(
     return object_value(std::move(object));
 }
 
-} // namespace agent_detail
-
-using namespace agent_detail;
-
-AgentDispatchResult AgentCommandDispatcher::dispatch(
-    AgentCommandContext& context,
-    const json::Value& cmd) {
+AgentDispatchResult run_command(AgentCommandContext& context, const json::Value& cmd) {
     AgentDispatchResult result;
     const json::Value* op_value =
         cmd.is_object() ? json::find_member(cmd, "op") : nullptr;
@@ -1070,6 +1077,17 @@ AgentDispatchResult AgentCommandDispatcher::dispatch(
             }
         }
     }
+    return result;
+}
+
+} // namespace agent_detail
+
+using namespace agent_detail;
+
+AgentDispatchResult AgentCommandDispatcher::dispatch(
+    AgentCommandContext& context,
+    const json::Value& cmd) {
+    AgentDispatchResult result = run_command(context, cmd);
     append_activity(context.control, &result);
     return result;
 }
@@ -1140,6 +1158,21 @@ bool validate_agent_operation_registry(std::string* error_out) {
         if (!names.insert(spec.name).second) {
             if (error_out != nullptr) {
                 *error_out = "Duplicate agent operation: " + std::string(spec.name);
+            }
+            return false;
+        }
+        if (find_agent_operation_doc(spec.name) == nullptr) {
+            if (error_out != nullptr) {
+                *error_out = "Agent operation has no schema: " + std::string(spec.name);
+            }
+            return false;
+        }
+    }
+    for (std::size_t index = 0U; index < operation_doc_count(); ++index) {
+        const std::string_view name = operation_docs()[index].name;
+        if (find_operation(name) == nullptr) {
+            if (error_out != nullptr) {
+                *error_out = "Schema names an unknown agent operation: " + std::string(name);
             }
             return false;
         }

@@ -32,7 +32,6 @@
 #include "shell_smoke_scenarios.hpp"
 #include "shell_state.hpp"
 
-#include "marrow/editor/agent_dispatch.hpp"
 #include "marrow/editor/constraint_catalog.hpp"
 #include "marrow/editor/project.hpp"
 
@@ -139,13 +138,6 @@ bool validate_constraint_lifecycle_shell_smoke(
     if (!isolation.installed()) {
         std::cerr << "Constraint lifecycle shell smoke could not isolate "
                      "MARROW_CONFIG_HOME.\n";
-        return false;
-    }
-
-    const std::size_t operation_count_before =
-        marrow::editor::agent_operation_descriptor_count();
-    if (operation_count_before != 66U) {
-        std::cerr << "Constraint lifecycle shell smoke requires the exact 66-operation registry.\n";
         return false;
     }
 
@@ -668,13 +660,6 @@ bool validate_constraint_parameter_shell_smoke(
     if (!isolation.installed()) {
         std::cerr << "Constraint parameter shell smoke could not isolate "
                      "MARROW_CONFIG_HOME.\n";
-        return false;
-    }
-
-    const std::size_t operation_count_before =
-        marrow::editor::agent_operation_descriptor_count();
-    if (operation_count_before != 66U) {
-        std::cerr << "Constraint parameter shell smoke requires the exact 66-operation registry.\n";
         return false;
     }
 

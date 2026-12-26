@@ -1,10 +1,14 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 
 #if defined(_WIN32)
@@ -242,6 +246,138 @@ void test_restart_discards_stale_requests() {
     expect(!control.paused, "a stale command must not mutate agent control state");
 }
 
+void send_text(SocketHandle socket, std::string_view text) {
+    while (!text.empty()) {
+        const auto sent = ::send(socket, text.data(), static_cast<int>(text.size()), 0);
+        expect(sent > 0, "test client send failed");
+        text.remove_prefix(static_cast<std::size_t>(sent));
+    }
+}
+
+/// @brief All the server sends until it closes the connection.
+std::string receive_until_closed(SocketHandle socket) {
+#if defined(_WIN32)
+    const DWORD timeout = 5000;
+#else
+    const timeval timeout{5, 0};
+#endif
+    ::setsockopt(
+        socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    std::string result;
+    std::array<char, 256U> buffer{};
+    for (;;) {
+        const auto received =
+            ::recv(socket, buffer.data(), static_cast<int>(buffer.size()), 0);
+        expect(received >= 0, "the server should close the connection");
+        if (received == 0) {
+            return result;
+        }
+        result.append(buffer.data(), static_cast<std::size_t>(received));
+    }
+}
+
+void expect_one_parse_error(const std::string& response) {
+    expect(
+        response.find("-32700") != std::string::npos && !response.empty() &&
+            response.find('\n') == response.size() - 1U,
+        "one parse-error line and nothing else: " + response);
+}
+
+/// @brief Sends one command and answers it on this thread, as the editor's frame does.
+std::string ask(
+    marrow::editor::shell::AgentSocketServer& server,
+    marrow::editor::AgentCommandContext& context,
+    SocketHandle socket,
+    std::string_view command) {
+    send_text(socket, std::string(command) + "\n");
+    for (int attempt = 0; attempt < 1000 && server.drain_commands(context) == 0U; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return receive_line(socket);
+}
+
+void test_unparsable_line_closes_the_connection() {
+    marrow::editor::EditorSession session;
+    marrow::editor::AgentControlState control;
+    marrow::editor::AgentCommandContext context{session, control};
+    marrow::editor::shell::AgentSocketServer server;
+    const std::uint16_t port = reserve_loopback_port();
+    expect(server.start(static_cast<int>(port)), "parse-error test server should start");
+    {
+        // What a browser sends when a web page posts to this port.
+        SocketOwner client = connect_with_retry(port);
+        send_text(client.get(), "POST / HTTP/1.1\r\nHost: x\r\n\r\n{\"op\":\"agent.pause\"}\n");
+        expect_one_parse_error(receive_until_closed(client.get()));
+        // A command that got through would be waiting for the editor's next frame.
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        expect(server.drain_commands(context) == 0U, "the body should not become a command");
+        expect(!control.paused, "the body should not run");
+    }
+    {
+        SocketOwner client = connect_with_retry(port);
+        send_text(client.get(), std::string(100000U, '[') + "\n");
+        expect_one_parse_error(receive_until_closed(client.get()));
+    }
+    {
+        SocketOwner client = connect_with_retry(port);
+        const std::string response =
+            ask(server, context, client.get(), "{\"op\":\"agent.pause\"}");
+        expect(
+            response.find("\"ok\":true") != std::string::npos && control.paused,
+            "the next client should be answered: " + response);
+    }
+    server.stop();
+}
+
+void test_save_waits_for_a_review() {
+    namespace fs = std::filesystem;
+    const fs::path directory = fs::temp_directory_path() /
+        ("marrow-agent-socket-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    expect(fs::create_directory(directory), "could not reserve " + directory.string());
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() {
+            std::error_code ignored;
+            fs::remove_all(path, ignored);
+        }
+    } const cleanup{directory};
+    for (const char* name :
+         {"player_idle.marrow", "player_idle.mskl", "player_idle.matl", "player_fixture.png"}) {
+        fs::copy_file(fs::path("assets/fixtures") / name, directory / name);
+    }
+    const fs::path project = directory / "player_idle.marrow";
+    const auto bytes = [&] {
+        std::ifstream input(project, std::ios::binary);
+        return std::string{
+            std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    };
+    const std::string before = bytes();
+
+    marrow::editor::EditorSession session;
+    marrow::editor::AgentControlState control;
+    marrow::editor::AgentCommandContext context{session, control};
+    expect(static_cast<bool>(session.open(project)), "the copied project should open");
+    marrow::editor::shell::AgentSocketServer server;
+    const std::uint16_t port = reserve_loopback_port();
+    expect(server.start(static_cast<int>(port)), "review test server should start");
+    SocketOwner client = connect_with_retry(port);
+    const std::string edited = ask(
+        server, context, client.get(),
+        "{\"op\":\"set_transform\",\"args\":{\"animation\":\"idle\",\"bone\":\"spine\","
+        "\"channel\":\"rotate\",\"time\":0.25,\"angle\":40}}");
+    expect(edited.find("\"ok\":true") != std::string::npos, "the edit should apply: " + edited);
+    const std::string response = ask(server, context, client.get(), "{\"op\":\"save\"}");
+    expect(
+        response.find("\"review\":{") != std::string::npos &&
+            control.review_queue.size() == 1U,
+        "a save over the socket should wait for a review: " + response);
+    expect(
+        bytes() == before && !fs::exists(directory / ".marrow-backups"),
+        "a save over the socket should write nothing");
+    server.stop();
+}
+
 } // namespace
 
 int main() {
@@ -260,11 +396,15 @@ int main() {
         std::cout << "PASS: 20 repeated server lifecycles\n";
         test_restart_discards_stale_requests();
         std::cout << "PASS: restart discards stale requests\n";
+        test_unparsable_line_closes_the_connection();
+        std::cout << "PASS: an unparsable line closes the connection\n";
+        test_save_waits_for_a_review();
+        std::cout << "PASS: a save waits for a review\n";
     } catch (const std::exception& exception) {
         std::cerr << "Agent socket tests failed: " << exception.what() << '\n';
         return 1;
     }
 
-    std::cout << "Agent socket tests: 4 cases passed\n";
+    std::cout << "Agent socket tests: 6 cases passed\n";
     return 0;
 }

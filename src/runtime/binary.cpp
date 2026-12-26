@@ -2155,6 +2155,7 @@ std::optional<json::LoadError> write_skeleton_binary_document(
     output.write(
         reinterpret_cast<const char*>(bytes.data()),
         static_cast<std::streamsize>(bytes.size()));
+    output.close();
     if (!output.good()) {
         return make_write_failure(path, "failed while writing file");
     }

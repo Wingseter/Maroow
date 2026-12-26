@@ -491,8 +491,10 @@ void AgentSocketServer::listen_loop(int port) {
                     constexpr std::string_view parse_error =
                         "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32700,"
                         "\"message\":\"Parse error\"},\"id\":null}\n";
-                    disconnect_client = !send_all(
-                        client.get(), parse_error, running_);
+                    // What follows is not to be trusted either: a web page can POST
+                    // here, and its body would come next as a line of its own.
+                    send_all(client.get(), parse_error, running_);
+                    disconnect_client = true;
                     continue;
                 }
 
