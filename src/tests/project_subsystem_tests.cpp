@@ -1,4 +1,7 @@
+#include "marrow/editor/agent_control.hpp"
+#include "marrow/editor/agent_dispatch.hpp"
 #include "marrow/editor/project.hpp"
+#include "marrow/editor/session.hpp"
 #include "project_internal.hpp"
 
 #include <chrono>
@@ -6,8 +9,11 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <regex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace {
@@ -238,6 +244,201 @@ void save_reopen_export(const char* fixture) {
     require(bool(marrow::runtime::load_skeleton_data(*binary_document.document)), "binary export runtime validation failed");
     require(bytes(path) == good_bytes, "export modified the saved project");
 }
+
+/// @brief A session on a temporary copy of `player_idle`, showing `idle` at 0.3 s.
+struct Opened {
+    Scratch scratch;
+    fs::path path{scratch.path / "player_idle.marrow"};
+    EditorSession session;
+
+    Opened() {
+        for (const char* name : {"player_idle.marrow", "player_idle.mskl", "player_idle.matl",
+                                 "player_fixture.png"}) {
+            fs::copy_file(fs::path("assets/fixtures") / name, scratch.path / name);
+        }
+        const auto opened = session.open(path);
+        require(bool(opened), opened.error ? opened.error->format() : "open failed");
+        require(session.select_animation("idle", true) && session.seek(0.3), "cannot seek");
+    }
+
+    std::string text() const { return serialize_project(*session.project()); }
+    std::string view() const {
+        const PreviewState& preview = session.preview_state();
+        std::ostringstream out;
+        out << preview.animation_name << " at " << preview.time_seconds
+            << (preview.playing ? " playing" : " stopped");
+        return out.str();
+    }
+    /// @brief Everything a refused or taken back edit must leave as it was.
+    std::string state() const {
+        std::ostringstream out;
+        out << text() << session.undo_count() << session.undo_label() << session.redo_count()
+            << session.redo_label() << session.dirty() << view();
+        return out.str();
+    }
+};
+
+void run_batch(EditorSession& session, std::string_view commands) {
+    AgentControlState control;
+    AgentCommandContext context{session, control};
+    const auto result = AgentCommandDispatcher::dispatch(
+        context,
+        document(R"({"op":"batch","args":{"commands":)" + std::string(commands) + "}}").root);
+    require(result.ok, "batch: " + result.message);
+}
+
+/// @brief The text of the project `text` describes after `commands`, made in another session.
+std::string edited_elsewhere(const Opened& opened, std::string_view commands) {
+    const std::string text = opened.text();
+    EditorSession other;
+    const auto loaded = other.open_text(opened.path, text);
+    require(bool(loaded), loaded.error ? loaded.error->format() : "open_text failed");
+    require(other.project_file_text() == text && !other.dirty(),
+            "open_text did not take the text for the file's");
+    run_batch(other, commands);
+    return serialize_project(*other.project());
+}
+
+constexpr std::string_view kSpineKey =
+    R"([{"op":"set_transform","args":{"animation":"idle","bone":"spine","channel":"rotate","time":0.25,"angle":40}}])";
+constexpr std::string_view kArmKey =
+    R"([{"op":"set_transform","args":{"animation":"idle","bone":"arm_l","channel":"rotate","time":0.1,"angle":33}}])";
+
+void adopted_text_is_one_undo_step() {
+    Opened opened;
+    EditorSession& session = opened.session;
+    run_batch(session, kArmKey);
+    session.set_playing(true);
+    const std::string before = opened.text();
+    const std::string view = opened.view();
+    const std::string after = edited_elsewhere(opened, R"([
+      {"op":"animation.set_duration","args":{"animation":"idle","duration":2}},
+      {"op":"set_transform","args":{"animation":"idle","bone":"arm_l","channel":"rotate","time":0,"angle":5}},
+      {"op":"timeline.set_loop_sync","args":{"enabled":true,"lanes":[
+        {"kind":"transform","animation":"idle","bone":"arm_l","channel":"rotate"}]}},
+      {"op":"set_transform","args":{"animation":"idle","bone":"spine","channel":"translate","time":2.75,"x":1,"y":2}},
+      {"op":"animation.create","args":{"name":"wave"}},
+      {"op":"set_transform","args":{"animation":"wave","bone":"spine","channel":"rotate","time":0.5,"angle":12}},
+      {"op":"set_event_keyframe","args":{"animation":"idle","time":0.4,"event":"footstep"}}
+    ])");
+    require(bytes(opened.path) != before, "the file was meant to hold another text");
+
+    const SessionResult adopted = session.adopt_project_text(after, {EditKind::Generic, "Agent"}, true);
+    require(bool(adopted) && adopted.changed,
+            adopted.error ? adopted.error->format() : "nothing was adopted");
+    require(opened.text() == after, "the adopted project is written differently");
+    require(session.undo_count() == 2U && session.undo_label() == "Agent",
+            "the adoption is not one labelled undo step");
+    require(opened.view() == view, "the view moved: " + opened.view());
+    require(session.runtime_data()->find_animation("wave") != nullptr,
+            "the runtime lacks the new animation");
+
+    const SessionResult again = session.adopt_project_text(after, {}, true);
+    require(bool(again) && !again.changed && session.undo_count() == 2U,
+            "adopting the same project again made an undo step");
+
+    require(bool(session.undo()) && opened.text() == before, "undo did not return to the text");
+    require(session.runtime_data()->find_animation("wave") == nullptr, "undo left the runtime");
+    require(bool(session.redo()) && opened.text() == after, "redo did not return to the text");
+}
+
+void refused_text_changes_nothing() {
+    Opened opened;
+    EditorSession& session = opened.session;
+    run_batch(session, kArmKey);
+    run_batch(session, kSpineKey);
+    require(bool(session.undo()), "undo failed");
+    const std::string text = opened.text();
+    const std::string state = opened.state();
+    const auto refused = [&](const std::string& other, SessionErrorCode code, const char* what) {
+        const SessionResult result = session.adopt_project_text(other, {}, true);
+        require(!result && result.error->code == code, std::string("not refused as it should be: ") + what);
+        require(opened.state() == state, std::string("a refusal changed the session: ") + what);
+    };
+    const auto replaced = [&](const std::string& from, const std::string& to) {
+        std::string other = text;
+        require(other.find(from) != std::string::npos, "the project does not contain " + from);
+        for (std::size_t at = 0; (at = other.find(from, at)) != std::string::npos; at += to.size()) {
+            other.replace(at, from.size(), to);
+        }
+        return other;
+    };
+    refused(text + "\n\n", SessionErrorCode::TextNotCanonical, "another way to write it");
+    refused(replaced("\"player_idle.mskl\"", "\"parameter_face_basic.mskl\""),
+            SessionErrorCode::InvalidTransaction, "another skeleton");
+    refused(replaced("\"arm_l\"", "\"arm_x\""), SessionErrorCode::RuntimeBuildFailed, "an unknown bone");
+    refused("not a project", SessionErrorCode::InvalidTransaction, "not JSON");
+    refused("{}", SessionErrorCode::InvalidTransaction, "not a project");
+    {
+        auto transaction = session.begin_edit({});
+        refused(edited_elsewhere(opened, kSpineKey), SessionErrorCode::TransactionAlreadyActive,
+                "an edit is active");
+    }
+    require(bool(session.redo()), "redo was lost");
+    // A save writes the paths to the assets in its own way.
+    require(
+        bool(session.adopt_project_text(
+            replaced("\"player_idle.mskl\"", "\"./player_idle.mskl\""), {}, true)),
+        "the same skeleton by another path");
+}
+
+void adopting_away_the_shown_animation() {
+    Opened opened;
+    EditorSession& session = opened.session;
+    require(session.select_animation("attack", true) && session.seek(0.2), "cannot show attack");
+    const std::string without = edited_elsewhere(
+        opened, R"([{"op":"animation.delete","args":{"name":"attack"}}])");
+    const SessionResult adopted = session.adopt_project_text(without, {}, true);
+    require(bool(adopted), adopted.error ? adopted.error->format() : "");
+    const std::string shown = session.preview_state().animation_name;
+    require(shown != "attack" && session.runtime_data()->find_animation(shown) != nullptr,
+            "the view shows '" + shown + "'");
+    require(bool(session.undo()), "undo failed");
+    require(opened.view() == "attack at 0.2 stopped", "undo shows " + opened.view());
+    require(session.runtime_data()->find_animation("attack") != nullptr, "undo left it deleted");
+}
+
+void noted_file_text_decides_dirty() {
+    Opened opened;
+    EditorSession& session = opened.session;
+    const auto adopt = [&](const std::string& text) {
+        const SessionResult adopted = session.adopt_project_text(text, {}, false);
+        require(bool(adopted) && adopted.changed,
+                adopted.error ? adopted.error->format() : "nothing was adopted");
+        require(session.dirty(), "an adopted text counts as saved before the file is known");
+        session.note_project_file_text(text);
+        require(session.project_file_text() == text, "the file's text was not kept");
+        require(!session.dirty(), "dirty although the file holds this project");
+    };
+    adopt(edited_elsewhere(opened, kArmKey));
+    require(bool(session.undo()) && session.dirty(), "not dirty after undoing what the file holds");
+    require(bool(session.redo()) && !session.dirty(), "dirty after redoing what the file holds");
+
+    const std::string canonical = edited_elsewhere(opened, kSpineKey);
+    adopt(std::regex_replace(canonical, std::regex("\": "), "\":   ") + "\n\n");
+    require(opened.text() == canonical, "the reformatted text is another project");
+
+    session.note_project_file_text("not a project");
+    require(session.dirty(), "clean although the file holds no project");
+}
+
+void adoption_can_be_taken_back() {
+    Opened opened;
+    EditorSession& session = opened.session;
+    run_batch(session, kArmKey);
+    require(bool(session.save()), "save failed");
+    run_batch(session, kSpineKey);
+    require(bool(session.undo()) && session.can_redo() && !session.dirty(), "no redo to keep");
+    const std::string before = opened.state();
+    const std::string other = edited_elsewhere(
+        opened, R"([{"op":"animation.create","args":{"name":"wave"}}])");
+    session.stash_redo_stack();
+    require(bool(session.adopt_project_text(other, {}, true)), "not adopted");
+    require(opened.text() == other && !session.can_redo(), "not adopted as a new edit");
+    require(bool(session.revert_last_edit()), "not reverted");
+    session.restore_stashed_redo();
+    require(opened.state() == before, "taking the adoption back left a trace");
+}
 } // namespace
 
 int main() {
@@ -261,6 +462,11 @@ int main() {
     ok = run("runtime_excludes_authoring_intent", runtime_excludes_authoring_intent) && ok;
     ok = run("player_save_reopen_export", [] { save_reopen_export("assets/fixtures/player_idle.marrow"); }) && ok;
     ok = run("parameter_save_reopen_export", [] { save_reopen_export("assets/fixtures/parameter_face_basic.marrow"); }) && ok;
-    std::cout << passed << "/7 project subsystem cases passed\n";
+    ok = run("adopted_text_is_one_undo_step", adopted_text_is_one_undo_step) && ok;
+    ok = run("refused_text_changes_nothing", refused_text_changes_nothing) && ok;
+    ok = run("adopting_away_the_shown_animation", adopting_away_the_shown_animation) && ok;
+    ok = run("noted_file_text_decides_dirty", noted_file_text_decides_dirty) && ok;
+    ok = run("adoption_can_be_taken_back", adoption_can_be_taken_back) && ok;
+    std::cout << passed << "/12 project subsystem cases passed\n";
     return ok ? 0 : 1;
 }

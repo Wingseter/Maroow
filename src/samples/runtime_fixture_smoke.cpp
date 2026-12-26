@@ -5097,7 +5097,7 @@ bool validate_runtime_atlas_model(
         !require_near(arm_region->width, 64.0, "arm_l region width") ||
         !require_near(arm_region->height, 96.0, "arm_l region height") ||
         !require_near(arm_region->origin_x, 16.0, "arm_l region origin_x") ||
-        !require_near(arm_region->origin_y, 72.0, "arm_l region origin_y") ||
+        !require_near(arm_region->origin_y, 24.0, "arm_l region origin_y") ||
         !require_near(mage_arm_region->x, 192.0, "mage_arm_l region x") ||
         !require_near(mage_arm_region->y, 0.0, "mage_arm_l region y") ||
         !require_near(mage_arm_region->width, 64.0, "mage_arm_l region width") ||

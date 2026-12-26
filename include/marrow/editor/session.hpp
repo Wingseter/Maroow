@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -97,6 +98,8 @@ enum class SessionErrorCode {
     HistoryEmpty,
     RuntimeBuildFailed,
     PreviewUpdateFailed,
+    /// @brief A project text differs from what this build writes for the same project.
+    TextNotCanonical,
 };
 
 struct SessionError {
@@ -110,6 +113,15 @@ struct SessionError {
 
 struct SessionResult {
     bool changed{false};
+    std::optional<SessionError> error;
+
+    explicit operator bool() const noexcept { return !error.has_value(); }
+};
+
+/// @brief How the session differed from the start of an edit group when the group ended.
+struct EditGroupResult {
+    bool project_changed{false};
+    bool preview_changed{false};
     std::optional<SessionError> error;
 
     explicit operator bool() const noexcept { return !error.has_value(); }
@@ -181,6 +193,13 @@ public:
      */
     ProjectLoadResult open(const std::filesystem::path& path);
     /**
+     * @brief Opens a project from `text`, as `open` would if the file at `path` held it.
+     *
+     * The file is not read and need not exist. Its directory is where the project's
+     * relative references start.
+     */
+    ProjectLoadResult open_text(const std::filesystem::path& path, std::string text);
+    /**
      * @brief Reloads the currently opened project from its source path.
      * @return The attempted load result. A failed reload leaves current state unchanged.
      */
@@ -204,13 +223,36 @@ public:
      */
     SessionResult adopt_runtime_sources();
     /**
+     * @brief Replaces the project by the one `text` describes, as one undo step.
+     *
+     * Assets, preview state and playback stay as they are. The text must name the same
+     * skeleton and atlases; it is taken as a finished project, so nothing is extended or
+     * synchronized on the way in. A failure leaves the session unchanged.
+     *
+     * @param exact Refuse with `TextNotCanonical` a text that this build would write
+     *        differently, so that nothing another build put there is lost silently.
+     * @return `changed` false, and no undo step, when the project already is that one.
+     */
+    SessionResult adopt_project_text(
+        std::string_view text,
+        EditDescriptor descriptor,
+        bool exact);
+    /**
+     * @brief Records that the project file holds `text` now, though this session did not
+     *        write it. The project itself is not touched; `dirty()` compares with `text`.
+     */
+    void note_project_file_text(std::string text);
+    /**
      * @brief Saves the project, using its source path when `path` is empty.
      *
      * Writes through a temporary file and an atomic rename, and rebases every
      * project-relative reference so a Save As into another directory produces a
-     * project that still opens. See `rebase_project_paths`.
+     * project that still opens. See `rebase_project_paths`. `may_replace` is
+     * `save_project`'s.
      */
-    ProjectSaveResult save(const std::filesystem::path& path = {});
+    ProjectSaveResult save(
+        const std::filesystem::path& path = {},
+        const std::function<bool(const std::filesystem::path&)>& may_replace = {});
     /**
      * @brief Exports the current authored runtime bundle.
      */
@@ -340,6 +382,29 @@ public:
     EditTransaction begin_edit(EditDescriptor descriptor);
     bool transaction_active() const noexcept;
 
+    /**
+     * @brief Starts a group: every edit until `end_edit_group()` is kept or undone as one.
+     *
+     * Edits inside the group take effect at once but record no history. Whatever a
+     * transaction blocks because it replaces the project or uses the history, such as
+     * undo, save and reload, is blocked until the group ends.
+     *
+     * @return Failure when no project is open or an edit or another group is active.
+     */
+    SessionResult begin_edit_group();
+    /**
+     * @brief Ends the group.
+     *
+     * With `keep` the edits become one undo entry named `label`, or none when nothing
+     * differs. Without it the project, runtime and preview return to where the group
+     * began, and both history stacks are as they were.
+     *
+     * @return What had changed, also when it was undone. Failure when no group is
+     *         active, one of its edits is still active, or the state cannot be restored.
+     */
+    EditGroupResult end_edit_group(bool keep, std::string label = {});
+    bool edit_group_active() const noexcept;
+
     SessionResult undo();
     SessionResult redo();
     bool can_undo() const noexcept;
@@ -399,6 +464,13 @@ public:
     void clear_history() noexcept;
 
     bool dirty() const noexcept;
+    /**
+     * @brief The project file's text as this session last read or wrote it.
+     *
+     * Empty for a project that was never on disk. When the file holds anything else,
+     * somebody else wrote it since.
+     */
+    const std::string& project_file_text() const noexcept;
     std::uint64_t project_revision() const noexcept;
     std::uint64_t runtime_revision() const noexcept;
     std::uint64_t preview_revision() const noexcept;
@@ -417,6 +489,7 @@ private:
         EditDescriptor descriptor,
         bool runtime_is_current);
     SessionResult rebuild_runtime_without_history();
+    void keep_replaced_runtime(bool keep);
 
     friend class EditorSessionShellBinding;
 };

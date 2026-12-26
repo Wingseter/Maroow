@@ -25,7 +25,7 @@
       "height": 96,
       "name": "arm_l",
       "origin_x": 16,
-      "origin_y": 72,
+      "origin_y": 24,
       "width": 64,
       "x": 128,
       "y": 0
@@ -34,7 +34,7 @@
       "height": 96,
       "name": "mage_arm_l",
       "origin_x": 16,
-      "origin_y": 72,
+      "origin_y": 24,
       "width": 64,
       "x": 192,
       "y": 0

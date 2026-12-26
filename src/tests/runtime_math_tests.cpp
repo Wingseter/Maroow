@@ -20,6 +20,7 @@
 #include "marrow/runtime/animation_compare.hpp"
 #include "marrow/runtime/animation.hpp"
 #include "marrow/runtime/animation_state.hpp"
+#include "marrow/runtime/atlas.hpp"
 #include "marrow/runtime/parameter_state.hpp"
 #include "marrow/runtime/profiler.hpp"
 #include "marrow/runtime/skeleton.hpp"
@@ -2807,6 +2808,26 @@ void test_physics_stepping(TestContext& context) {
         kPhysicsWorldTolerance);
 }
 
+void test_path_distance_sampling(TestContext& context) {
+    std::vector<marrow::runtime::PathDistanceSample> samples;
+    for (const float distance : {0.0f, 1.0f, 2.0f, 3.0f}) {
+        marrow::runtime::PathDistanceSample sample;
+        sample.distance = distance;
+        sample.point.x = distance * 10.0f;
+        samples.push_back(sample);
+    }
+    // What is read behind the end is then no accident.
+    samples.pop_back();
+    const auto x_at = [&](float distance) {
+        return marrow::runtime::detail::sample_path_distance(samples, distance).point.x;
+    };
+    context.expect(x_at(0.5f) == 5.0f, "a distance between two samples");
+    context.expect(x_at(-1.0f) == 0.0f && x_at(9.0f) == 20.0f, "distances outside of the path");
+    context.expect(
+        x_at(std::numeric_limits<float>::quiet_NaN()) == 20.0f,
+        "a distance that is not a number should give the end of the path");
+}
+
 void test_skeleton_bounds_queries(TestContext& context) {
     Skeleton skeleton(make_bounds_test_data());
     SkeletonBounds bounds;
@@ -3385,6 +3406,61 @@ void test_json_value_string_literal_construction(TestContext& context) {
         context.expect(
             pointer_value.as_string() == "rotate",
             "const char* JSON value should preserve the string payload");
+    }
+}
+
+void test_json_error_excerpt(TestContext& context) {
+    const auto excerpt = [&](const std::string& text) {
+        const auto result = marrow::runtime::json::parse_document(text);
+        context.expect(result.error.has_value(), "a broken document should not parse");
+        return result.error.has_value()
+            ? result.error->line_excerpt + "\n" + result.error->caret_excerpt
+            : std::string();
+    };
+    const auto expect_excerpt = [&](const std::string& text, const std::string& expected) {
+        const std::string actual = excerpt(text);
+        context.expect(actual == expected, "expected\n" + expected + "\nbut got\n" + actual);
+    };
+    const auto repeat = [](std::string_view piece, int count) {
+        std::string text;
+        for (int index = 0; index < count; ++index) {
+            text += piece;
+        }
+        return text;
+    };
+
+    expect_excerpt("{\n  \"name\": x\n}", "  \"name\": x\n          ^");
+    // One place for each character, not for each byte.
+    expect_excerpt(
+        "{\"\xEC\x9D\xB4\xEB\xA6\x84\": x}",
+        "{\"\xEC\x9D\xB4\xEB\xA6\x84\": x}\n       ^");
+
+    const std::string line_of_120 = "[x\"" + repeat("a", 115) + "\"]";
+    expect_excerpt(line_of_120, line_of_120 + "\n ^");
+    const std::string line_of_121 = "[x\"" + repeat("a", 116) + "\"]";
+    expect_excerpt(line_of_121, line_of_121.substr(0, 120) + "...\n ^");
+    expect_excerpt(
+        "[\"" + repeat("a", 200) + "\",x\"" + repeat("b", 200) + "\"]",
+        "..." + repeat("a", 58) + "\",x\"" + repeat("b", 58) + "...\n" + repeat(" ", 63) + "^");
+    expect_excerpt(
+        "[\"" + repeat("a", 200) + "\"",
+        "..." + repeat("a", 119) + "\"\n" + repeat(" ", 123) + "^");
+
+    // Characters of two, three and four bytes, cut at each of their bytes.
+    for (const std::string_view character : {"\xC3\xA9", "\xEA\xB0\x80", "\xF0\x9F\x98\x80"}) {
+        for (int shift = 0; shift < 4; ++shift) {
+            const std::string padding = repeat("a", shift);
+            const std::string actual = excerpt(
+                "[\"" + repeat(character, 100) + padding + "\",x\"" + padding +
+                repeat(character, 100) + "\"]");
+            const int size = static_cast<int>(character.size());
+            const int before = (58 - shift) / size;
+            const int after = (58 - shift) / size;
+            const std::string expected = "..." + repeat(character, before) + padding + "\",x\"" +
+                padding + repeat(character, after) + "...\n" +
+                repeat(" ", 3 + before + shift + 2) + "^";
+            context.expect(actual == expected, "expected\n" + expected + "\nbut got\n" + actual);
+        }
     }
 }
 
@@ -4890,8 +4966,155 @@ void test_parameter_loader_validation(TestContext &context) {
 
 } // namespace
 
+/// A 64 x 32 page with one region of 4 x 2 pixels at (8, 4) and its origin at (1, 0.5).
+marrow::runtime::AtlasDataResult load_one_region_atlas(const std::string& rotate) {
+    const auto document = marrow::runtime::json::parse_document(
+        R"({"marrow":"1.0","version":1,)"
+        R"("atlas":{"name":"page","image":"page.png","width":64,"height":32,)"
+        R"("filter_min":"nearest","filter_mag":"nearest",)"
+        R"("wrap_x":"clamp_to_edge","wrap_y":"clamp_to_edge"},)"
+        R"("regions":[{"name":"art","x":8,"y":4,"width":4,"height":2,)"
+        R"("origin_x":1,"origin_y":0.5,"rotate":)" + rotate + "}]}");
+    return marrow::runtime::AtlasLoader::load(*document.document);
+}
+
+void test_atlas_region_placement(TestContext& context) {
+    AttachmentData mesh = make_mesh_attachment("mesh", "art");
+    marrow::runtime::MeshGeometry geometry = *mesh.mesh_geometry;
+    geometry.uvs[0] = 0.25;
+    geometry.uvs[1] = 0.75;
+    mesh.mesh_geometry =
+        marrow::allocate_shared<marrow::runtime::MeshGeometry>(std::move(geometry));
+    SlotData region_slot;
+    region_slot.name = "region";
+    region_slot.bone_index = 1U;
+    region_slot.setup_attachment = "art";
+    SlotData mesh_slot = region_slot;
+    mesh_slot.name = "mesh";
+    mesh_slot.setup_attachment = "mesh";
+    SkinData skin;
+    skin.name = "default";
+    skin.slot_attachments.push_back({0U, make_region_attachment("art", "art")});
+    skin.slot_attachments.push_back({1U, std::move(mesh)});
+    Skeleton skeleton(make_skeleton_data(
+        {make_bone("root", std::nullopt),
+         make_bone("bone", 0U, BoneTransform{10.0, 20.0, 0.0, 1.0, 1.0, 0.0, 0.0})},
+        {}, {}, {region_slot, mesh_slot}, {std::move(skin)}));
+    skeleton.update_world_transforms(PhysicsMode::Pose);
+
+    struct Case {
+        std::string rotate;
+        double degrees;
+        /// Page pixels of the quad's bottom left, bottom right, top right and top left
+        /// corner, and of the mesh vertex with the uv (0.25, 0.75).
+        double page[5][2];
+    };
+    const std::vector<Case> cases{
+        {"0", 0.0, {{8, 6}, {12, 6}, {12, 4}, {8, 4}, {9, 5.5}}},
+        {"90", 90.0, {{10, 8}, {10, 4}, {8, 4}, {8, 8}, {9.5, 7}}},
+        {"180", 180.0, {{12, 4}, {8, 4}, {8, 6}, {12, 6}, {11, 4.5}}},
+        {"270", 270.0, {{8, 4}, {8, 8}, {10, 8}, {10, 4}, {8.5, 5}}},
+        {"-90", 270.0, {{8, 4}, {8, 8}, {10, 8}, {10, 4}, {8.5, 5}}},
+        {"450", 90.0, {{10, 8}, {10, 4}, {8, 4}, {8, 8}, {9.5, 7}}},
+    };
+    const double corners[4][2] = {{9.0, 18.5}, {13.0, 18.5}, {13.0, 20.5}, {9.0, 20.5}};
+    for (const Case& expected : cases) {
+        const auto atlas = load_one_region_atlas(expected.rotate);
+        context.expect(static_cast<bool>(atlas), "rotate " + expected.rotate + " should load");
+        if (!atlas) {
+            continue;
+        }
+        context.expect_near(
+            atlas.atlas_data->regions()[0].rotate_degrees,
+            expected.degrees,
+            "rotate " + expected.rotate);
+
+        const auto check_scene = [&](const marrow::renderer::PreparedScene* scene,
+                                     const std::string& label) {
+            const auto* quad = scene == nullptr || scene->draw_commands.size() != 2U
+                ? nullptr
+                : std::get_if<marrow::renderer::RegionAttachmentDrawCommand>(
+                      &scene->draw_commands[0]);
+            const auto* drawn_mesh = quad == nullptr
+                ? nullptr
+                : std::get_if<marrow::renderer::DynamicMeshDrawCommand>(
+                      &scene->draw_commands[1]);
+            context.expect(drawn_mesh != nullptr, label + " should draw a region and a mesh");
+            if (drawn_mesh == nullptr) {
+                return;
+            }
+            const auto check_uv = [&](const marrow::renderer::RenderPoint& uv,
+                                      const double (&page)[2],
+                                      const std::string& vertex) {
+                context.expect_near(uv.x * 64.0, page[0], label + vertex + " page x");
+                context.expect_near(uv.y * 32.0, page[1], label + vertex + " page y");
+            };
+            for (std::size_t index = 0U; index < 4U; ++index) {
+                const std::string vertex = " corner " + std::to_string(index);
+                const auto& position = quad->vertices[index].position;
+                context.expect_near(
+                    position.x, corners[index][0], label + vertex + " x", 1e-4);
+                context.expect_near(
+                    position.y, corners[index][1], label + vertex + " y", 1e-4);
+                check_uv(quad->vertices[index].uv, expected.page[index], vertex);
+            }
+            check_uv(drawn_mesh->vertex_payloads[0].uv, expected.page[4], " mesh vertex");
+        };
+        const auto prepared =
+            marrow::renderer::prepare_setup_pose_scene(skeleton, *atlas.atlas_data);
+        check_scene(
+            prepared.scene.has_value() ? &*prepared.scene : nullptr,
+            "rotate " + expected.rotate);
+        marrow::renderer::PreparedSceneCache cache;
+        const auto cached = marrow::renderer::prepare_setup_pose_scene_cached(
+            &cache, skeleton, *atlas.atlas_data);
+        check_scene(cached.scene, "cached, rotate " + expected.rotate);
+    }
+
+    for (const char* rotate : {"45", "-1", "90.5"}) {
+        const auto atlas = load_one_region_atlas(rotate);
+        context.expect(
+            !atlas && atlas.error->format().find("$.regions[0].rotate") != std::string::npos,
+            std::string("rotate ") + rotate + " should be refused by its path");
+    }
+}
+
+void test_json_nesting_limit(TestContext& context) {
+    // Every third level is an object in the mix.
+    const auto nested = [](std::size_t levels, std::size_t object_every) {
+        std::string text;
+        std::string closing;
+        for (std::size_t level = 1U; level <= levels; ++level) {
+            const bool object = object_every != 0U && level % object_every == 0U;
+            text += object ? "{\"a\":" : "[";
+            closing.insert(0U, 1U, object ? '}' : ']');
+        }
+        return text + "0" + closing;
+    };
+    for (const std::size_t object_every : {0U, 1U, 3U}) {
+        const auto deepest = marrow::runtime::json::parse_document(nested(64U, object_every));
+        context.expect(static_cast<bool>(deepest), "64 levels should parse");
+        const auto too_deep = marrow::runtime::json::parse_document(nested(65U, object_every));
+        context.expect(!too_deep, "65 levels should be refused");
+        const std::size_t text_before =
+            nested(64U, object_every).find('0');
+        context.expect(
+            too_deep.error.has_value() && too_deep.error->location.offset == text_before,
+            "the error should point at the 65th level");
+    }
+    std::string siblings = "[";
+    for (int index = 0; index < 100; ++index) {
+        siblings += index == 0 ? "[{}]" : ",[{}]";
+    }
+    context.expect(
+        static_cast<bool>(marrow::runtime::json::parse_document(siblings + "]")),
+        "only nesting should count, not the number of arrays");
+}
+
 int main() {
     int failures = 0;
+    failures += run_test("JSON Nesting Limit", test_json_nesting_limit);
+    failures += run_test("Atlas Region Placement", test_atlas_region_placement);
     failures += run_test("Interpolation Edge Cases", test_interpolation_edges);
     failures += run_test(
         "Constraint Fast Math Approximations",
@@ -4922,6 +5145,7 @@ int main() {
         test_constraint_dirty_skip_re_evaluates_only_affected_constraints);
     failures += run_test("IK Solving", test_ik_cases);
     failures += run_test("Physics Stepping", test_physics_stepping);
+    failures += run_test("Path Distance Sampling", test_path_distance_sampling);
     failures += run_test("SkeletonBounds Queries", test_skeleton_bounds_queries);
     failures += run_test("Custom Allocator Lifecycle", test_custom_allocator_lifecycle);
     failures += run_test("AnimationState Snapshot Restore", test_animation_state_snapshot_restore);
@@ -4961,6 +5185,7 @@ int main() {
     failures += run_test(
         "JSON Value String Literal Construction",
         test_json_value_string_literal_construction);
+    failures += run_test("JSON Error Excerpt", test_json_error_excerpt);
     failures += run_test("Runtime Profiler Frame", test_runtime_profiler_frame);
 
     if (failures != 0) {

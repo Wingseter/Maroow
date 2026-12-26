@@ -92,7 +92,7 @@ MAR-192~210 qualification은 별도 재개 결정 전까지 open 병렬 보류 b
 - **뷰포트는 이동·회전·signed scale·attachment-local multi-vertex FFD와 transform/FFD snap까지 직접 저작** — FFD point/toggle/box sub-selection, common-world-delta group move, world-grid/local-angle/absolute-scale snap, visible nonselected vertex magnetic snap과 live modifier/guide가 구현됐다. 경로 제어점 직접 조작과 entity `SelectionSet`의 group transform은 P1 범위 밖이다.
 - **그래프 view는 값·시간·easing 편집까지 지원** — MAR-167은 effective Transform/Slot RGBA scalar series, actual easing, shared parent selection/active/playhead와 transient navigation을 제공했고, MAR-168은 axis-locked point drag로 active component 값과 parent key 전체 시간 편집을 공용 authoring primitive 위에서 추가했으며, MAR-169는 active key outgoing segment의 공용 `[cx1,cy1,cx2,cy2]`를 handle drag로 편집하고, MAR-170은 두 timeline tab 공용 row에서 고정 preset 6종을 호환 선택 key 전체에 한 transaction으로 적용하며 기억되는 기본 curve로 새 key를 seed한다. Auto handle과 loop 동기화는 MAR-171~172이고, MAR-173은 선택 범위 반대 edge를 pivot으로 한 원자적 key 시간 scaling을 dopesheet selection range bar와 `timeline.scale_key_times`로 추가했다. MAR-174는 transport row에 `[0.05, 8.0]` transient preview 속도와 `{0.25, 0.5, 1, 2}` preset을 얹어 `advance_timeline_playback()` 한 곳의 곱셈으로 reverse·loop·scrub·일시정지와 합성하되 project·history·export에는 아무 흔적도 남기지 않는다. 수동 weight 저작 통합은 MAR-175다.
 - **제약 파라미터 위젯 완료** — MAR-179가 IK `softness`/`compress`/`stretch`와 physics `step`/`x`/`y`/`rotate`/`scaleX`/`shearX`/`limit`/`massInverse` 11개 위젯을 올려 runtime이 읽는 IK·physics 필드는 모두 편집 가능해졌다. 같은 이야기의 반대편으로 `edit_ik_constraint`가 `softness`/`compress`/`stretch`를 받고 나머지 세 family처럼 9-key dry-run/live `scene_delta`를 돌려주며, MCP schema는 그 셋과 C++가 늘 읽어오던 `merge`까지 네 property를 추가로 선언한다. 함께 네 family의 모든 constraint slider에 `ImGuiSliderFlags_AlwaysClamp`를 붙였다 — 단, loader 범위보다 좁던 physics `Damping`/`Strength`는 clamp 대신 하한만 있는 drag로 다시 만들었고, 올바른 범위가 `spacing_mode`에 달린 path `Spacing`은 의도적으로 그대로 뒀다.
-- **제약 삭제/이름변경 완료** — MAR-177이 `.marrow.constraint_edits.operations` ordered schema, `rename_constraint()`/`delete_constraint()` primitive, materialization과 두 층 validation을 추가했고, MAR-178이 네 family 모두에 `Rename... / Delete...` 버튼과 확인 dialog, UI 없는 undoable command `apply_constraint_catalog_edit()`, `SelectionSet` cascade, 그리고 `constraint.rename`/`constraint.delete` agent/MCP operation을 올렸다. 그래서 registry는 그 시점에 정확히 64 ops였다. 누락 위젯(IK `softness`/`compress`/`stretch`, physics `step`/`x`/`y` 등)은 MAR-179가 닫았고, registry는 64 ops 그대로였다. 이후 MAR-185가 `set_inherit_keyframe`/`remove_inherit_keyframe` 둘을 더해 2026-09-01 현재 66 ops다.
+- **제약 삭제/이름변경 완료** — MAR-177이 `.marrow.constraint_edits.operations` ordered schema, `rename_constraint()`/`delete_constraint()` primitive, materialization과 두 층 validation을 추가했고, MAR-178이 네 family 모두에 `Rename... / Delete...` 버튼과 확인 dialog, UI 없는 undoable command `apply_constraint_catalog_edit()`, `SelectionSet` cascade, 그리고 `constraint.rename`/`constraint.delete` agent/MCP operation을 올렸다. 그래서 registry는 그 시점에 정확히 64 ops였다. 누락 위젯(IK `softness`/`compress`/`stretch`, physics `step`/`x`/`y` 등)은 MAR-179가 닫았고, registry는 64 ops 그대로였다. 이후 MAR-185가 `set_inherit_keyframe`/`remove_inherit_keyframe` 둘을 더해 66 ops가 됐고, `bones.describe`/`timeline.keys`/`batch`가 더해져 2026-12-25 현재 69 ops다.
 - **Hierarchy와 viewport entity gesture 완료** — MAR-159는 visible row range와 transient anchor를, MAR-160은 typed point hit와 visible active-Bone box selection을 완료했다. 모든 도구는 active item 하나만 편집하며 group transform은 범위 밖이다.
 
 ---
@@ -354,14 +354,14 @@ signed/exact-zero 및 deterministic uniform scale ratio, visible-grid integer mu
 unknown nested-field 보존, save/reload와 runtime-document 동등성을 확인했다. Shell smoke는
 project-only toggle, coalesced numeric drag, reflected parent 앞 world-target snap, translate/rotate/scale,
 gesture 중 Alt/Cmd·Ctrl 전환, 한 undo와 cancel 복원을 검증했다. Default build와 CTest 20/20을
-통과했으며 display/Release와 compatibility gate 결과는 `AGENTS.md`의 MAR-165 checkpoint를 따른다.
+통과했으며 display/Release와 compatibility gate 결과는 `docs/agent-notes/history/MAR-165.md`를 따른다.
 MAR-166 checkpoint는 shared world grid와 default-off magnetic boolean, fixed inclusive 8px resolver,
 magnetic-before-grid 및 full stable identity tie-break를 UI-free kernel에서 검증했다. Shell smoke는
 pressed-vertex group anchor, selected exclusion, cross-slot/positive-alpha/live-canvas 후보, 같은 gesture의
 zoom 재투영과 offscreen-to-onscreen 진입, weighted/linked immediate-parent target, live Alt/Cmd·Ctrl,
 transient guide, one-undo/undo-redo, no-op/return-to-start/cancel을 검증했다. Project smoke는 MAR-165
 형태의 누락 필드 default false, strict bool, unknown 보존, filesystem save/reload와 runtime-export
-동등성을 확인했다. 전체 gate와 Windows qualification 비부여는 `AGENTS.md`의 MAR-166 checkpoint를 따른다.
+동등성을 확인했다. 전체 gate와 Windows qualification 비부여는 `docs/agent-notes/history/MAR-166.md`를 따른다.
 MAR-167 checkpoint는 effective runtime animation에서 Bone R/T/S/shear와 Slot light RGBA의
 한 focused parent track을 UI-free scalar projection으로 만들고 같은 `TimelineKeyRef`, selection,
 `active_key`, focused track과 playhead를 dopesheet와 공유한다. Component visibility, Fit, wheel time
@@ -370,7 +370,7 @@ dirty/history/revision과 56-operation Agent/MCP surface를 바꾸지 않는다.
 실제 outgoing easing과 서로 다른 marker로 표시하고 parent key 하나의 easing을 X/Y 또는 RGBA가
 공유한다. FFD와 discrete lane은 fail-closed empty state다. MAR-168은 4px dead zone 이후 축을 고정하는 point drag로 세로는 active scalar component 값만, 가로는 parent key 전체 시간을 편집하며 frame snap·neighbour clamp·stable identity·explicit duration auto-grow를 dopesheet와 공유한다. MAR-169는 active key outgoing segment의 공용 Bezier handle을 그려 drag하고, X는 `[0,1]`로 clamp, finite Y overshoot는 허용하며 Linear/Stepped는 같은 transaction 안에서 Cubic으로 변환한다.
 Canonical `player_idle` effective animation은 valid arm_l Rotate overlay를 포함해 7 parent track/14
-scalar series다. 전체 gate와 platform qualification 비부여는 `AGENTS.md`의 MAR-167 checkpoint를 따른다.
+scalar series다. 전체 gate와 platform qualification 비부여는 `docs/agent-notes/history/MAR-167.md`를 따른다.
 
 #### 뷰포트 직접 조작
 
@@ -452,7 +452,7 @@ Problems safe-fix 최초 allowlist는 orphan overlay 제거, weight canonical no
 
 ### 참고: 에이전트(MCP) 표면과의 비대칭
 
-에이전트 표면은 MAR-155 duration, MAR-169 `timeline.set_interpolation`, MAR-171 `timeline.set_curve_mode`, MAR-172 `timeline.set_loop_sync`, MAR-173 `timeline.scale_key_times`, MAR-175 `mesh.rebind_weights`, MAR-176 `mesh.generate_weights`와 MAR-178 `constraint.rename`/`constraint.delete`와 MAR-185 `set_inherit_keyframe`/`remove_inherit_keyframe` operation을 포함해 현재 66 ops다. MAR-170은 operation을 추가하지 않고 그 operation의 `interpolation` 인자에 preset token 4개만 더했다. P0의 animation CRUD와 atomic timeline retime에 더해 MAR-128의
+에이전트 표면은 MAR-155 duration, MAR-169 `timeline.set_interpolation`, MAR-171 `timeline.set_curve_mode`, MAR-172 `timeline.set_loop_sync`, MAR-173 `timeline.scale_key_times`, MAR-175 `mesh.rebind_weights`, MAR-176 `mesh.generate_weights`와 MAR-178 `constraint.rename`/`constraint.delete`와 MAR-185 `set_inherit_keyframe`/`remove_inherit_keyframe`, 그리고 `bones.describe`/`timeline.keys`/`batch` operation을 포함해 현재 69 ops다. MAR-170은 operation을 추가하지 않고 그 operation의 `interpolation` 인자에 preset token 4개만 더했다. P0의 animation CRUD와 atomic timeline retime에 더해 MAR-128의
 `parameters.list`, `parameter.set`, `deformer.create`, `keyform.capture`, `expression.create`, `lip_sync.map`을
 C++ registry와 Python MCP 도구에 함께 노출했다. Transform/slot/parameter authoring은 GUI와 agent가 base materialization
 또는 candidate runtime build를 포함한 UI-free mutation을 공유한다. GUI는 의도적으로 더 넓은 parameter/group/shape lifecycle과

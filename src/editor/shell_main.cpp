@@ -29,6 +29,7 @@
 #include "shell_problems.hpp"
 #include "shell_project_panels.hpp"
 #include "shell_parameters.hpp"
+#include "shell_person_input.hpp"
 #include "shell_preferences.hpp"
 #include "shell_preview.hpp"
 #include "shell_selection.hpp"
@@ -520,6 +521,7 @@ void ensure_default_dock_layout(
 struct ShellFrameOutcome {
     bool rendered{false};
     std::optional<std::string> error;
+    bool minimized{false};
 };
 
 ShellFrameOutcome render_shell_frame(
@@ -529,7 +531,9 @@ ShellFrameOutcome render_shell_frame(
     const WindowMetrics metrics = window_host->metrics();
     if (metrics.minimized || metrics.drawable_width <= 0 ||
         metrics.drawable_height <= 0) {
-        return {};
+        ShellFrameOutcome outcome;
+        outcome.minimized = metrics.minimized;
+        return outcome;
     }
     const FrameSurface surface = window_host->acquire_frame_surface();
     if (!surface.acquired) {
@@ -543,7 +547,7 @@ ShellFrameOutcome render_shell_frame(
     frame_desc.delta_time = std::max(delta_time, 0.000001);
     frame_desc.dpi_scale = std::max(metrics.framebuffer_scale_x, 1.0f);
     simgui_new_frame(&frame_desc);
-    draw_shell_frame(*shell_state, delta_time);
+    draw_shell_frame(*shell_state);
 
     sg_pass main_pass{};
     main_pass.swapchain = surface.swapchain;
@@ -671,7 +675,7 @@ int main(int argc, char** argv) {
     // seeds newly authored keys, so it must be in place before any authoring
     // path can run, and it never touches the session or the project.
     load_shell_preferences(&shell_state);
-    shell_state.project_path = parse_result.options.project_path;
+    shell_state.project_path = project_path_to_open(parse_result.options.project_path);
     shell_state.agent_listen_port = parse_result.options.agent_port;
     reload_project(&shell_state);
     if (const auto viewport_error =
@@ -722,9 +726,8 @@ int main(int argc, char** argv) {
             if (pointer_event.has_value()) {
                 (void)shell_state.pointer_mediator.process(*pointer_event);
             }
-            (void)ImGui_ImplSDL3_ProcessEvent(&event);
-            if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
-                cancel_authoring_gestures(&shell_state, "window focus lost");
+            if (admit_event(&shell_state, event)) {
+                (void)ImGui_ImplSDL3_ProcessEvent(&event);
             }
         });
         // A native close (the window button, Cmd+Q, SDL_EVENT_QUIT) is an
@@ -734,24 +737,22 @@ int main(int argc, char** argv) {
             window_host->cancel_close_request();
         }
 
-        marrow::editor::AgentCommandContext agent_context{
-            shell_state.session,
-            shell_state.agent_control};
-        if (!authoring_gesture_active(shell_state) &&
-            agent_server.drain_commands(agent_context) != 0U) {
-            sync_shell_from_editor_session(&shell_state);
-        }
-
         const std::uint64_t frame_ticks = SDL_GetTicksNS();
         const double delta_time = previous_frame_ticks == 0U
             ? (1.0 / 60.0)
             : static_cast<double>(frame_ticks - previous_frame_ticks) / 1'000'000'000.0;
         previous_frame_ticks = frame_ticks;
+        tick_live_project(&shell_state, delta_time);
         const ShellFrameOutcome frame_outcome =
             render_shell_frame(window_host.get(), &shell_state, delta_time);
         if (frame_outcome.error.has_value()) {
             std::cerr << *frame_outcome.error << '\n';
             break;
+        }
+
+        if (frame_outcome.minimized) {
+            // No frame is presented, so nothing else paces the loop.
+            SDL_Delay(10);
         }
 
         // Skipped frames (minimized window, unacquired surface) must not
@@ -775,6 +776,7 @@ int main(int argc, char** argv) {
 
     cancel_authoring_gestures(&shell_state, "editor shutdown");
     agent_server.stop();
+    shell_state.live.server.stop();
     destroy_viewport_renderer(&shell_state.viewport_renderer);
     shell_state.icons.unload_all();
     ImGui_ImplSDL3_Shutdown();

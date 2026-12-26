@@ -162,8 +162,8 @@ void draw_problems_window(ShellState* state) {
             // `PushID(index)`. Two reasons, and the second is the load-bearing
             // one: an index-derived widget id is not stable across a refresh
             // that re-sorts, and a test can compute `window->GetID(label)`
-            // directly instead of reproducing a push chain by hand. AGENTS.md
-            // records MAR-185 losing time to exactly that reproduction.
+            // directly instead of reproducing a push chain by hand.
+            // docs/agent-notes/frame-smoke.md records MAR-185 losing time to exactly that reproduction.
             const bool selected = panel.selected_identity == issue.identity;
             const std::string row_label = issue.message + "##row_" + issue.identity;
             // An explicit width. A default `Selectable` spans the whole content

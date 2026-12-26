@@ -197,9 +197,9 @@ enum class PsdReviewOutcome {
  * @brief Human-readable text for @p outcome.
  *
  * One exhaustive `switch` with no `default:`, so `-Wswitch` names every site if a
- * seventh outcome is added. `AGENTS.md` records that Clang warns without a flag
- * and does not fail, and that GCC is silent without `-Wall`, so this is a
- * convenience rather than a gate.
+ * seventh outcome is added. `docs/agent-notes/code-facts.md` records that Clang
+ * warns without a flag and does not fail, and that GCC is silent without `-Wall`,
+ * so this is a convenience rather than a gate.
  *
  * @param outcome Outcome to describe.
  * @return A short status string.

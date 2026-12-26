@@ -54,6 +54,12 @@ json::Value array_value(json::Value::Array array);
 json::Value string_value(std::string value);
 json::Value number_value(std::size_t value);
 json::Value number_value(double value);
+/**
+ * @brief The shortest decimal, of at most six places, that a sum of runtime floats stands for.
+ *
+ * A float only approximates the number that was authored: 180.3 is stored as 180.300003.
+ */
+json::Value runtime_number_value(std::initializer_list<float> terms);
 json::Value bool_value(bool value);
 
 AgentDispatchResult make_error(
@@ -176,6 +182,10 @@ json::Value string_array_value(const std::vector<std::string>& values);
 std::string attachment_kind_name(marrow::runtime::AttachmentKind kind);
 
 std::filesystem::path absolute_normalized(const std::filesystem::path& path);
+/// @brief Compares the paths as text; no link is followed.
+bool path_is_within(
+    const std::filesystem::path& candidate,
+    const std::filesystem::path& root);
 bool agent_path_allowed(
     const EditorSession& session,
     const std::filesystem::path& target_path);
@@ -204,7 +214,14 @@ std::string psd_plan_digest(const PsdReimportPlan& plan);
 /// @brief MAR-189. The plan as a JSON payload for `scene_delta`.
 json::Value psd_plan_value(const PsdReimportPlan& plan, const std::string& digest);
 
-json::Value operation_specs_value();
+const OperationSpec* find_operation(std::string_view op);
+/// @brief Everything `dispatch` does except recording the command in the activity log.
+AgentDispatchResult run_command(AgentCommandContext& context, const json::Value& cmd);
+
+const AgentOperationDoc* operation_docs() noexcept;
+std::size_t operation_doc_count() noexcept;
+
+json::Value operation_specs_value(AgentWritePolicy write_policy);
 json::Value slots_value(const marrow::runtime::SkeletonData& skeleton);
 json::Value skins_value(const marrow::runtime::SkeletonData& skeleton);
 json::Value attachments_value(
@@ -229,6 +246,36 @@ json::Value timeline_description_value(
     const ProjectData& project,
     std::string_view animation_name);
 
+struct TimelineLaneFilter {
+    std::optional<std::string_view> kind;
+    std::optional<std::string_view> bone;
+    std::optional<std::string_view> slot;
+    bool include_offsets{false};
+};
+
+bool timeline_lane_kind_known(std::string_view kind);
+/// @brief An easing and a key time as `timeline.keys` prints them.
+json::Value timeline_interpolation_value(const marrow::runtime::Interpolation& interpolation);
+json::Value timeline_time_value(double time);
+std::string transform_channel_name(TransformTimelineChannel channel);
+std::string timeline_key_kind_name(TimelineKeyKind kind);
+/// @brief A key as the `keys` arguments take it; what `timeline_key_selectors_arg` parses.
+json::Value timeline_key_selector_value(const TimelineKeySelector& selector);
+/// @brief The answer of `timeline.keys` for one runtime animation.
+json::Value timeline_keys_value(
+    const marrow::runtime::SkeletonData& skeleton,
+    const ProjectData& project,
+    const marrow::runtime::AnimationData& animation,
+    const TimelineLaneFilter& filter);
+/// @brief That answer for every animation, with deform offsets.
+json::Value::Array all_timeline_keys(
+    const marrow::runtime::SkeletonData& skeleton,
+    const ProjectData& project);
+/// @brief What differs between two results of `all_timeline_keys`: the `changes` of a batch.
+json::Value timeline_changes_value(
+    const json::Value::Array& before,
+    const json::Value::Array& after);
+
 AgentDispatchResult handle_inspection_operation(
     AgentCommandContext& context,
     const json::Value& cmd,
@@ -238,6 +285,10 @@ AgentDispatchResult handle_editing_operation(
     const json::Value& cmd,
     const OperationSpec& operation);
 AgentDispatchResult handle_timeline_editing_operation(
+    AgentCommandContext& context,
+    const json::Value& cmd,
+    const OperationSpec& operation);
+AgentDispatchResult handle_batch_operation(
     AgentCommandContext& context,
     const json::Value& cmd,
     const OperationSpec& operation);

@@ -1,5 +1,6 @@
 #include "shell_asset_watch.hpp"
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -190,40 +191,26 @@ bool reload_runtime_source_assets(ShellState* state) {
     return true;
 }
 
-RuntimeAssetPollOutcome poll_runtime_asset_changes(ShellState* state) {
+bool runtime_assets_changed(const ShellState* state) {
     if (state == nullptr || !state->load_result || state->load_result.project == nullptr) {
-        return RuntimeAssetPollOutcome::Unchanged;
-    }
-
-    const std::vector<std::filesystem::path> current_paths = current_runtime_asset_paths(*state);
-    if (state->runtime_asset_watch_entries.size() != current_paths.size()) {
-        reset_runtime_asset_watch(state);
-        return RuntimeAssetPollOutcome::Unchanged;
-    }
-
-    for (std::size_t index = 0; index < current_paths.size(); ++index) {
-        if (state->runtime_asset_watch_entries[index].path != current_paths[index]) {
-            reset_runtime_asset_watch(state);
-            return RuntimeAssetPollOutcome::Unchanged;
-        }
+        return false;
     }
 
     const std::vector<RuntimeAssetWatchEntry> current_entries =
-        capture_runtime_asset_watch_entries(current_paths);
-    bool changed = false;
-    for (std::size_t index = 0; index < current_entries.size(); ++index) {
-        if (!runtime_asset_watch_entry_equal(
-                current_entries[index],
-                state->runtime_asset_watch_entries[index])) {
-            changed = true;
-            break;
-        }
-    }
+        capture_runtime_asset_watch_entries(current_runtime_asset_paths(*state));
+    // A path that is only spelled differently counts too: the file may have changed with it.
+    return !std::equal(
+        current_entries.begin(),
+        current_entries.end(),
+        state->runtime_asset_watch_entries.begin(),
+        state->runtime_asset_watch_entries.end(),
+        runtime_asset_watch_entry_equal);
+}
 
-    if (!changed) {
+RuntimeAssetPollOutcome poll_runtime_asset_changes(ShellState* state) {
+    if (!runtime_assets_changed(state)) {
         return RuntimeAssetPollOutcome::Unchanged;
     }
-
     if (!reload_runtime_source_assets(state)) {
         return RuntimeAssetPollOutcome::Failed;
     }

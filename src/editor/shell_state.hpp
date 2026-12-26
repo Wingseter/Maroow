@@ -18,6 +18,7 @@
 #include "icon_registry.hpp"
 #include "shell_asset_watch.hpp"
 #include "shell_file_paths.hpp"
+#include "shell_live_project.hpp"
 #include "timeline_graph_model.hpp"
 #include "timeline_model.hpp"
 #include "viewport_interaction_kernel.hpp"
@@ -943,6 +944,9 @@ struct ShellState {
      * cannot accidentally consume the arm.
      */
     std::optional<std::filesystem::path> pending_recent_on_first_save;
+    /// What the file of a project made with New held at that time. The New form says that the
+    /// first save replaces it, which is true of this version only.
+    std::optional<std::string> file_text_before_new;
     // MAR-182: the live Save/Discard/Cancel prompt, and the one condition that
     // ends the main loop.
     std::optional<DirtyIntentRequest> dirty_intent;
@@ -963,9 +967,6 @@ struct ShellState {
     std::string status_message;
     std::string error_message;
     std::vector<RuntimeAssetWatchEntry> runtime_asset_watch_entries;
-    /** Accumulates frame time so hot-reload stat() polling runs at ~4 Hz
-        instead of every frame. */
-    double runtime_asset_watch_accumulator_seconds{0.0};
     std::optional<marrow::runtime::ProfilerFrame> hud_overlay_frame;
     marrow::editor::IconRegistry icons{};
     std::array<char, 128> hierarchy_filter{};
@@ -987,6 +988,7 @@ struct ShellState {
     bool show_agent_panel{false};
     bool agent_panel_was_open{false};
     marrow::editor::AgentControlState agent_control{};
+    LiveProjectState live;
 };
 
 // Activity and cancellation share one typed ownership list in
@@ -1098,7 +1100,8 @@ bool record_action_from_snapshots(
         marrow::editor::EditImpact::Project |
         marrow::editor::EditImpact::Runtime |
         marrow::editor::EditImpact::Preview);
-void cancel_authoring_gestures(ShellState* state, std::string_view reason);
+/// @return Whether an edit was under way.
+bool cancel_authoring_gestures(ShellState* state, std::string_view reason);
 /** Normalizes shell working composition against the current runtime. Runtime
  *  pointers are on-demand session views and require no refresh call. */
 void normalize_shell_preview_composition_to_runtime(ShellState* state);

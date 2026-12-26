@@ -103,6 +103,9 @@ bool scrub_timeline_time(
     double time_seconds,
     std::string_view source,
     bool update_status_message);
+/// @brief Starts or stops playback in the shell and in the session, whose flag every sync
+/// copies back into the shell.
+void toggle_timeline_playback(ShellState* state);
 void advance_timeline_playback(ShellState* state, double delta_seconds);
 void advance_timeline_playback(ShellState* state, float delta_seconds);
 /**

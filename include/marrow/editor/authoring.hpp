@@ -202,6 +202,22 @@ TimelineRetimeResult retime_keyframes(
     bool snap_to_frames,
     double frames_per_second);
 
+/// @brief How far `retime_keyframes()` can move a selection before it clamps the delta.
+struct TimelineRetimeLimits {
+    std::string error;
+    double minimum_delta{0.0};
+    double maximum_delta{0.0};
+    /// Positions in the selection of the keys that set the limits.
+    std::size_t minimum_key{0U};
+    std::size_t maximum_key{0U};
+    /// Position of a key that loop synchronization keeps in place.
+    std::optional<std::size_t> loop_pinned_key;
+};
+
+TimelineRetimeLimits timeline_retime_limits(
+    const ProjectData& project,
+    const std::vector<TimelineKeySelector>& selectors);
+
 // `TimelineScalarComponent` now lives in `marrow/editor/project.hpp`, because
 // `TransformKeyframeEdit` and `SlotColorKeyframeEdit` store one as a curve
 // driver. This header includes that one, so every existing include site is

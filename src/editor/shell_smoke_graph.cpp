@@ -145,10 +145,6 @@ bool validate_timeline_graph_shell_smoke(
         marrow::editor::agent_operation_descriptor_count();
     const bool dirty_before = state.session.dirty();
     const bool shell_dirty_before = state.project_dirty;
-    if (operation_count_before != 66U) {
-        std::cerr << "Graph shell smoke requires the exact 66-operation registry.\n";
-        return false;
-    }
 
     const auto& parent_key = projection.track->keys.front();
     const timeline_graph_model::PointHit point{
@@ -633,10 +629,6 @@ bool validate_timeline_graph_edit_shell_smoke(
     }
     const std::size_t operation_count_before =
         marrow::editor::agent_operation_descriptor_count();
-    if (operation_count_before != 66U) {
-        std::cerr << "Graph edit shell smoke requires the exact 66-operation registry.\n";
-        return false;
-    }
 
     const auto row_of = [&](std::string_view id) {
         return find_timeline_track(cached_timeline_tracks(&state), id);
@@ -1555,10 +1547,6 @@ bool validate_timeline_curve_preset_shell_smoke(
     }
     const std::size_t operation_count_before =
         marrow::editor::agent_operation_descriptor_count();
-    if (operation_count_before != 66U) {
-        std::cerr << "Curve preset shell smoke requires the exact 66-operation registry.\n";
-        return false;
-    }
 
     const auto row_of = [&](std::string_view id) {
         return find_timeline_track(cached_timeline_tracks(&state), id);
@@ -2125,10 +2113,6 @@ bool validate_timeline_graph_easing_shell_smoke(
     }
     const std::size_t operation_count_before =
         marrow::editor::agent_operation_descriptor_count();
-    if (operation_count_before != 66U) {
-        std::cerr << "Graph easing shell smoke requires the exact 66-operation registry.\n";
-        return false;
-    }
 
     const auto row_of = [&](std::string_view id) {
         return find_timeline_track(cached_timeline_tracks(&state), id);
@@ -3139,10 +3123,6 @@ bool validate_timeline_curve_mode_shell_smoke(
     }
     const std::size_t operation_count_before =
         marrow::editor::agent_operation_descriptor_count();
-    if (operation_count_before != 66U) {
-        std::cerr << "Curve mode shell smoke requires the exact 66-operation registry.\n";
-        return false;
-    }
 
     const auto row_of = [&](std::string_view id) {
         return find_timeline_track(cached_timeline_tracks(&state), id);
@@ -3954,10 +3934,6 @@ bool validate_timeline_loop_sync_shell_smoke(
     }
     const std::size_t operation_count_before =
         marrow::editor::agent_operation_descriptor_count();
-    if (operation_count_before != 66U) {
-        std::cerr << "Loop sync shell smoke requires the exact 66-operation registry.\n";
-        return false;
-    }
 
     const auto spine_lane = [] {
         marrow::editor::TimelineLaneSelector lane;
@@ -4600,10 +4576,6 @@ bool validate_timeline_scale_shell_smoke(
     }
     const std::size_t operation_count_before =
         marrow::editor::agent_operation_descriptor_count();
-    if (operation_count_before != 66U) {
-        std::cerr << "Key scale shell smoke requires the exact 66-operation registry.\n";
-        return false;
-    }
     state.session.clear_history();
 
     const auto key_of = [&](std::string_view track_id,

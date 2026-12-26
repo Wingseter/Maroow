@@ -71,8 +71,8 @@ bool render_and_readback_once() {
     sg_end_pass();
     sg_commit();
 
-    const marrow::tests::GpuReadbackResult readback =
-        marrow::tests::read_sokol_rgba8_image(image, kWidth, kHeight);
+    const marrow::renderer::internal::GpuReadbackResult readback =
+        marrow::renderer::internal::read_sokol_rgba8_image(image, kWidth, kHeight);
     const bool valid = readback &&
         pixel_matches(readback.top_left_rgba8, 0, 0) &&
         pixel_matches(readback.top_left_rgba8, kWidth / 2, kHeight / 2) &&

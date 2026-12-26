@@ -12,9 +12,18 @@ namespace marrow::editor {
 
 class EditorSession;
 
+/** What `save` and `export_runtime` do. Imports and atlas packing are reviewed either way. */
+enum class AgentWritePolicy {
+    /// Queue a review for somebody at the editor.
+    Review,
+    /// Write at once, inside the project's directory only, keeping backups of the project.
+    DirectInProject,
+};
+
 struct AgentCommandContext {
     EditorSession& session;
     AgentControlState& control;
+    AgentWritePolicy write_policy{AgentWritePolicy::Review};
 };
 
 struct AgentOperationDescriptor {
@@ -24,6 +33,13 @@ struct AgentOperationDescriptor {
     bool requires_review{false};
     bool dry_run_supported{false};
     bool has_handler{false};
+};
+
+/** What an operation does and the JSON Schema of its `args`, as the MCP server states them. */
+struct AgentOperationDoc {
+    std::string_view name;
+    std::string_view description;
+    std::string_view args_schema_json;
 };
 
 struct AgentDispatchResult {
@@ -51,6 +67,11 @@ public:
         AgentCommandContext& context,
         const runtime::json::Value& cmd);
     static runtime::json::Value result_to_json(AgentDispatchResult result);
+    /**
+     * @brief Adds an entry to the activity log, as `dispatch` does for every command.
+     * @return The id the entry got; the one it came with is ignored.
+     */
+    static std::uint64_t record_activity(AgentControlState& control, AgentActivityEntry entry);
 };
 
 /** Returns the metadata used by both dispatch and `operations.list`. */
@@ -79,7 +100,9 @@ AgentDispatchResult apply_agent_review(
     std::uint64_t review_id);
 
 std::size_t agent_operation_descriptor_count() noexcept;
-/** Validates unique names and non-null registered handlers. */
+/** Returns the documentation of one registered operation, or null for any other name. */
+const AgentOperationDoc* find_agent_operation_doc(std::string_view name) noexcept;
+/** Validates unique names, non-null handlers and that documentation and operations match. */
 bool validate_agent_operation_registry(std::string* error_out = nullptr);
 
 } // namespace marrow::editor

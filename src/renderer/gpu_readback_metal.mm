@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <cstring>
 
-namespace marrow::tests {
+namespace marrow::renderer::internal {
 
 GpuReadbackResult read_sokol_rgba8_image(
     sg_image image,
@@ -80,4 +80,4 @@ GpuReadbackResult read_sokol_rgba8_image(
     return result;
 }
 
-} // namespace marrow::tests
+} // namespace marrow::renderer::internal

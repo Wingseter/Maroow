@@ -94,9 +94,9 @@ bool authoring_gesture_active(const ShellState& state) noexcept {
     return active;
 }
 
-void cancel_authoring_gestures(ShellState* state, std::string_view reason) {
+bool cancel_authoring_gestures(ShellState* state, std::string_view reason) {
     if (state == nullptr) {
-        return;
+        return false;
     }
     bool cancelled = false;
     visit_authoring_gestures(*state, [&](auto& owner) {
@@ -117,6 +117,7 @@ void cancel_authoring_gestures(ShellState* state, std::string_view reason) {
     if (cancelled) {
         state->status_message = "Cancelled active edit: " + std::string(reason);
     }
+    return cancelled;
 }
 
 } // namespace marrow::editor::shell

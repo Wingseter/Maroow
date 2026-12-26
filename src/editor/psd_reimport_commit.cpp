@@ -43,9 +43,9 @@ const std::array<PsdCommitStep, 15> kAllCommitSteps{{
 }};
 
 // No `default:`. Clang's `-Wswitch` is on without any flag in this tree, so a new
-// enumerator is named here at every build. `AGENTS.md` is explicit that it WARNS
-// and does not fail, and that GCC is silent without `-Wall`, so the warning is a
-// convenience and R0's ordered ledger identity is the actual detector.
+// enumerator is named here at every build. `docs/agent-notes/code-facts.md` is
+// explicit that it WARNS and does not fail, and that GCC is silent without
+// `-Wall`, so the warning is a convenience and R0's ordered ledger identity is the actual detector.
 const char* psd_commit_step_name(PsdCommitStep step) {
     switch (step) {
         case PsdCommitStep::ValidateRequest:

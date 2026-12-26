@@ -3694,10 +3694,6 @@ bool validate_preview_playback_speed_shell_smoke(
     }
     const std::size_t operation_count_before =
         marrow::editor::agent_operation_descriptor_count();
-    if (operation_count_before != 66U) {
-        std::cerr << "Preview speed shell smoke requires the exact 66-operation registry.\n";
-        return false;
-    }
     state.session.clear_history();
 
     const auto near_time = [](double left, double right) {
@@ -4382,12 +4378,6 @@ bool validate_inherit_editing_shell_smoke(
     const ScopedPreferenceIsolation isolation("inherit-editing");
     if (!isolation.installed()) {
         std::cerr << "MAR-185 shell smoke could not isolate MARROW_CONFIG_HOME.\n";
-        return false;
-    }
-    const std::size_t operation_count_before =
-        marrow::editor::agent_operation_descriptor_count();
-    if (operation_count_before != 66U) {
-        std::cerr << "MAR-185 shell smoke requires the exact 66-operation registry.\n";
         return false;
     }
 

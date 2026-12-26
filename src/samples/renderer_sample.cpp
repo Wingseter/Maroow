@@ -69,9 +69,9 @@ bool validate_attachment(
         require_near(attachment.vertices[2].position.x, expected_max_x, "quad max x") &&
         require_near(attachment.vertices[2].position.y, expected_max_y, "quad max y") &&
         require_near(attachment.vertices[0].uv.x, expected_u_min, "uv min u") &&
-        require_near(attachment.vertices[0].uv.y, expected_v_min, "uv min v") &&
+        require_near(attachment.vertices[0].uv.y, expected_v_max, "uv max v") &&
         require_near(attachment.vertices[2].uv.x, expected_u_max, "uv max u") &&
-        require_near(attachment.vertices[2].uv.y, expected_v_max, "uv max v");
+        require_near(attachment.vertices[2].uv.y, expected_v_min, "uv min v");
 }
 
 bool require_color(
@@ -1850,28 +1850,28 @@ int main(int argc, char** argv) {
             runtime_mesh->vertices[0].x,
             runtime_mesh->vertices[0].y,
             0.0,
-            0.625,
+            1.0,
             "skinned vertex 0") ||
         !validate_skinned_vertex(
             skinned_vertices[1],
             runtime_mesh->vertices[1].x,
             runtime_mesh->vertices[1].y,
             0.5,
-            0.625,
+            1.0,
             "skinned vertex 1") ||
         !validate_skinned_vertex(
             skinned_vertices[2],
             runtime_mesh->vertices[2].x,
             runtime_mesh->vertices[2].y,
             0.5,
-            1.0,
+            0.625,
             "skinned vertex 2") ||
         !validate_skinned_vertex(
             skinned_vertices[3],
             runtime_mesh->vertices[3].x,
             runtime_mesh->vertices[3].y,
             0.0,
-            1.0,
+            0.625,
             "skinned vertex 3")) {
         std::cerr << "GPU skinning vertex evaluation did not match the runtime weighted mesh pose.\n";
         return 1;

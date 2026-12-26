@@ -656,39 +656,30 @@ const AttachmentData* find_attachment_source_in_skins(
         skin_index_out->reset();
     }
 
-    const auto find_in_skin = [&](std::size_t skin_index) -> const AttachmentData* {
-        const AttachmentData* attachment =
-            skins[skin_index].find_attachment(slot_index, attachment_name);
-        if (attachment != nullptr) {
-            if (skin_index_out != nullptr) {
-                *skin_index_out = skin_index;
-            }
-            return attachment;
+    const auto find_in_skin = [&](std::size_t skin_index, bool any_slot) {
+        const AttachmentData* attachment = any_slot
+            ? skins[skin_index].find_attachment(attachment_name)
+            : skins[skin_index].find_attachment(slot_index, attachment_name);
+        if (attachment != nullptr && skin_index_out != nullptr) {
+            *skin_index_out = skin_index;
         }
-
-        attachment = skins[skin_index].find_attachment(attachment_name);
-        if (attachment != nullptr) {
-            if (skin_index_out != nullptr) {
-                *skin_index_out = skin_index;
-            }
-            return attachment;
-        }
-
-        return nullptr;
+        return attachment;
     };
 
-    if (default_skin_index.has_value() && *default_skin_index < skins.size()) {
-        if (const AttachmentData* attachment = find_in_skin(*default_skin_index)) {
-            return attachment;
+    // The attachment of the slot itself comes before one of the same name for another slot.
+    for (const bool any_slot : {false, true}) {
+        if (default_skin_index.has_value() && *default_skin_index < skins.size()) {
+            if (const AttachmentData* attachment = find_in_skin(*default_skin_index, any_slot)) {
+                return attachment;
+            }
         }
-    }
-
-    for (std::size_t skin_index = 0; skin_index < skins.size(); ++skin_index) {
-        if (default_skin_index.has_value() && skin_index == *default_skin_index) {
-            continue;
-        }
-        if (const AttachmentData* attachment = find_in_skin(skin_index)) {
-            return attachment;
+        for (std::size_t skin_index = 0; skin_index < skins.size(); ++skin_index) {
+            if (skin_index == default_skin_index) {
+                continue;
+            }
+            if (const AttachmentData* attachment = find_in_skin(skin_index, any_slot)) {
+                return attachment;
+            }
         }
     }
 
@@ -844,7 +835,8 @@ PathDistanceSample sample_path_distance(
     if (samples.size() == 1 || distance <= samples.front().distance) {
         return samples.front();
     }
-    if (distance >= samples.back().distance) {
+    // Written so that it holds for a distance that is not a number too: a huge scale makes one.
+    if (!(distance < samples.back().distance)) {
         return samples.back();
     }
 
@@ -2881,6 +2873,17 @@ std::optional<LoadError> parse_bones(
                 &parsed_bone.bone.setup_pose.shear_y)) {
             return error;
         }
+        if (const auto error = read_optional_number(
+                document, bone_value, "length", path, &parsed_bone.bone.length)) {
+            return error;
+        }
+        if (parsed_bone.bone.length < 0.0F) {
+            return validation_error(
+                document,
+                bone_value.location(),
+                path + ".length",
+                "bone length must not be negative");
+        }
         if (const Value* inherit_value = find_optional_member(bone_value, "inherit")) {
             if (const auto error = json::require_type(
                     document,
@@ -3600,68 +3603,24 @@ std::optional<LoadError> parse_transform_constraints(
             constraint.target_bone_indices.push_back(*bone_index);
         }
 
-        if (const auto error = read_optional_number(
-                document,
-                constraint_value,
-                "rotateMix",
-                path,
-                &constraint.rotate_mix)) {
-            return error;
-        }
-        if (constraint.rotate_mix < 0.0 || constraint.rotate_mix > 1.0) {
-            return validation_error(
-                document,
-                constraint_value.location(),
-                path + ".rotateMix",
-                "transform constraint rotateMix must stay within [0, 1]");
-        }
-
-        if (const auto error = read_optional_number(
-                document,
-                constraint_value,
-                "translateMix",
-                path,
-                &constraint.translate_mix)) {
-            return error;
-        }
-        if (constraint.translate_mix < 0.0 || constraint.translate_mix > 1.0) {
-            return validation_error(
-                document,
-                constraint_value.location(),
-                path + ".translateMix",
-                "transform constraint translateMix must stay within [0, 1]");
-        }
-
-        if (const auto error = read_optional_number(
-                document,
-                constraint_value,
-                "scaleMix",
-                path,
-                &constraint.scale_mix)) {
-            return error;
-        }
-        if (constraint.scale_mix < 0.0 || constraint.scale_mix > 1.0) {
-            return validation_error(
-                document,
-                constraint_value.location(),
-                path + ".scaleMix",
-                "transform constraint scaleMix must stay within [0, 1]");
-        }
-
-        if (const auto error = read_optional_number(
-                document,
-                constraint_value,
-                "shearMix",
-                path,
-                &constraint.shear_mix)) {
-            return error;
-        }
-        if (constraint.shear_mix < 0.0 || constraint.shear_mix > 1.0) {
-            return validation_error(
-                document,
-                constraint_value.location(),
-                path + ".shearMix",
-                "transform constraint shearMix must stay within [0, 1]");
+        const std::pair<const char*, double*> mixes[] = {
+            {"rotateMix", &constraint.rotate_mix},
+            {"translateMix", &constraint.translate_mix},
+            {"scaleMix", &constraint.scale_mix},
+            {"shearMix", &constraint.shear_mix},
+        };
+        for (const auto& [key, mix] : mixes) {
+            if (const auto error = read_optional_number(
+                    document, constraint_value, key, path, mix)) {
+                return error;
+            }
+            if (!(std::abs(*mix) <= static_cast<double>(std::numeric_limits<float>::max()))) {
+                return validation_error(
+                    document,
+                    constraint_value.location(),
+                    path + "." + key,
+                    "number is outside the runtime float32 range");
+            }
         }
 
         const Value* offset_value = find_optional_member(constraint_value, "offset");

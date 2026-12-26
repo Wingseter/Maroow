@@ -40,27 +40,36 @@ json::Value animation_duration_value(
     return object_value(std::move(payload));
 }
 
-std::string transform_channel_name(TransformTimelineChannel channel) {
-    switch (channel) {
-    case TransformTimelineChannel::Rotate: return "rotate";
-    case TransformTimelineChannel::Translate: return "translate";
-    case TransformTimelineChannel::Scale: return "scale";
-    case TransformTimelineChannel::Shear: return "shear";
+/**
+ * @brief The value a translate, scale or shear channel has at `time`: that of its keys, or the
+ * setup value where the animation does not key it.
+ */
+runtime::VectorSample sampled_vector(
+    const runtime::SkeletonData& skeleton,
+    std::string_view animation_name,
+    std::string_view bone_name,
+    TransformTimelineChannel channel,
+    double time) {
+    const runtime::AnimationData& animation = *skeleton.find_animation(animation_name);
+    const std::size_t bone_index = *skeleton.find_bone_index(bone_name);
+    const auto& setup = skeleton.bones()[bone_index].setup_pose;
+    std::optional<runtime::VectorSample> sample;
+    runtime::VectorSample value;
+    if (channel == TransformTimelineChannel::Scale) {
+        sample = animation.sample_bone_scale(bone_index, time);
+        value = {setup.scale_x, setup.scale_y};
+    } else if (channel == TransformTimelineChannel::Shear) {
+        sample = animation.sample_bone_shear(bone_index, time);
+        value = {setup.shear_x, setup.shear_y};
+    } else {
+        sample = animation.sample_bone_translation(bone_index, time);
+        value = {setup.x, setup.y};
     }
-    return "rotate";
-}
-
-std::string timeline_key_kind_name(TimelineKeyKind kind) {
-    switch (kind) {
-    case TimelineKeyKind::Transform: return "transform";
-    case TimelineKeyKind::Deform: return "deform";
-    case TimelineKeyKind::DrawOrder: return "draw_order";
-    case TimelineKeyKind::Event: return "event";
-    case TimelineKeyKind::SlotColor: return "slot_color";
-    case TimelineKeyKind::SlotAttachment: return "slot_attachment";
-    case TimelineKeyKind::Inherit: return "inherit";
-    }
-    return "transform";
+    value = sample.value_or(value);
+    const auto authored = [](double component) {
+        return runtime_number_value({static_cast<float>(component)}).as_number();
+    };
+    return {authored(value.x), authored(value.y)};
 }
 
 /** @brief Encodes an easing exactly as the `.marrow`/`.mskl` `curve` field. */
@@ -273,6 +282,39 @@ std::string managed_loop_boundary_rejection(
         }
     }
     return {};
+}
+
+/// @brief Why the keys cannot move by a `delta` that is outside of `limits`.
+std::string retime_refusal(
+    const marrow::editor::TimelineRetimeLimits& limits,
+    const std::vector<TimelineKeySelector>& selectors,
+    double requested_delta,
+    double delta) {
+    const auto key_name = [](std::size_t index) {
+        return "keys[" + std::to_string(index) + "]";
+    };
+    if (limits.loop_pinned_key.has_value()) {
+        return key_name(*limits.loop_pinned_key) +
+            " cannot move: loop synchronization keeps the first and the last key of its timeline "
+            "in place.";
+    }
+    const auto shown = [](double seconds) {
+        return json::serialize_compact(number_value(std::round(seconds * 1e6) / 1e6 + 0.0));
+    };
+    const bool too_late = delta > limits.maximum_delta;
+    std::string message = "delta can be " + std::string(too_late ? "at most " : "at least ") +
+        shown(too_late ? limits.maximum_delta : limits.minimum_delta) + ", not " + shown(delta);
+    if (delta != requested_delta) {
+        message += " (" + shown(requested_delta) + " with snap)";
+    }
+    if (too_late) {
+        return message + ": " + key_name(limits.maximum_key) +
+            " would reach the next key of its timeline.";
+    }
+    const bool reaches_zero = limits.minimum_delta <=
+        kKeyTimeEpsilon - selectors[limits.minimum_key].time;
+    return message + ": " + key_name(limits.minimum_key) + " would " +
+        (reaches_zero ? "come before time 0." : "reach the key before it.");
 }
 
 std::string_view classify_timeline_key_error(std::string_view error) {
@@ -605,6 +647,47 @@ AgentDispatchResult handle_editing_operation(
                 op,
                 spec);
         }
+        const bool rotates = channel == TransformTimelineChannel::Rotate;
+        for (const std::string_view name : {"angle", "x", "y"}) {
+            const json::Value* component = json::find_member(*args, name);
+            if (component == nullptr) {
+                continue;
+            }
+            if ((name == "angle") != rotates) {
+                return make_error(
+                    std::string(*channel_str) + " takes " + (rotates ? "angle" : "x and y") +
+                        ", not " + std::string(name) + ".",
+                    op,
+                    spec);
+            }
+            if (!component->is_number()) {
+                return make_error(std::string(name) + " must be a number.", op, spec);
+            }
+        }
+        const TransformKeyframePatch requested{
+            number_arg(*args, "angle"), number_arg(*args, "x"), number_arg(*args, "y")};
+        if (rotates && !requested.angle.has_value()) {
+            return make_error("rotate channel requires 'angle' number.", op, spec);
+        }
+        if (!rotates && !requested.x.has_value() && !requested.y.has_value()) {
+            return make_error(
+                std::string(*channel_str) + " channel requires 'x' or 'y' number, or both.",
+                op,
+                spec);
+        }
+        const bool sets_interpolation = json::find_member(*args, "interpolation") != nullptr;
+        runtime::InterpolationKind interpolation_kind = runtime::InterpolationKind::Linear;
+        std::array<double, 4> interpolation_points{};
+        std::string interpolation_error;
+        if (sets_interpolation &&
+            !interpolation_request_arg(
+                *args,
+                "interpolation",
+                &interpolation_kind,
+                &interpolation_points,
+                &interpolation_error)) {
+            return make_error(std::move(interpolation_error), op, spec);
+        }
 
         if (skeleton.find_animation(*anim_name) == nullptr) {
             return make_error(
@@ -621,37 +704,69 @@ AgentDispatchResult handle_editing_operation(
                 "not_found");
         }
 
-        {
-            TimelineKeySelector selector;
-            selector.kind = TimelineKeyKind::Transform;
-            selector.animation_name = std::string(*anim_name);
-            selector.bone_name = std::string(*bone_name);
-            selector.transform_channel = channel;
-            selector.time = *time;
-            if (const std::string rejection = managed_loop_boundary_rejection(
-                    *session.project(), skeleton, selector);
-                !rejection.empty()) {
-                return make_error(rejection, op, spec, "invalid_request");
-            }
+        TimelineKeySelector selector;
+        selector.kind = TimelineKeyKind::Transform;
+        selector.animation_name = std::string(*anim_name);
+        selector.bone_name = std::string(*bone_name);
+        selector.transform_channel = channel;
+        selector.time = *time;
+        if (const std::string rejection = managed_loop_boundary_rejection(
+                *session.project(), skeleton, selector);
+            !rejection.empty()) {
+            return make_error(rejection, op, spec, "invalid_request");
         }
 
+        const auto apply = [&](ProjectData& project) -> std::string {
+            TransformKeyframePatch patch = requested;
+            TransformTimelineEdit* edit = ensure_transform_timeline_edit(
+                project, skeleton, *anim_name, *bone_name, channel);
+            if (!rotates &&
+                find_keyframe_near_time(edit->keyframes, *time, kKeyTimeEpsilon) ==
+                    edit->keyframes.end()) {
+                const runtime::VectorSample current =
+                    sampled_vector(skeleton, *anim_name, *bone_name, channel, *time);
+                patch.x = patch.x.value_or(current.x);
+                patch.y = patch.y.value_or(current.y);
+            }
+            upsert_transform_keyframe(
+                project, skeleton, *anim_name, *bone_name, channel, *time, patch);
+            if (sets_interpolation) {
+                auto eased = set_keyframe_interpolation(
+                    &project, {selector}, interpolation_kind, interpolation_points);
+                if (!eased) {
+                    return std::move(eased.error);
+                }
+            }
+            return resolve_agent_auto_curves(&project);
+        };
+
         if (bool_arg(args, "dry_run")) {
+            ProjectData candidate = *session.project();
+            if (std::string error = apply(candidate); !error.empty()) {
+                return make_error(std::move(error), op, spec);
+            }
+            auto& keyframes =
+                ensure_transform_timeline_edit(
+                    candidate, skeleton, *anim_name, *bone_name, channel)->keyframes;
+            const TransformKeyframeEdit& key =
+                *find_keyframe_near_time(keyframes, *time, kKeyTimeEpsilon);
             json::Value::Object preview;
             preview.emplace("dry_run", bool_value(true));
             preview.emplace("animation", string_value(std::string(*anim_name)));
             preview.emplace("bone", string_value(std::string(*bone_name)));
             preview.emplace("channel", string_value(std::string(*channel_str)));
             preview.emplace("time", number_value(*time));
-            if (channel == TransformTimelineChannel::Rotate) {
-                const auto angle = number_arg(*args, "angle");
-                if (!angle.has_value()) {
-                    return make_error("rotate channel requires 'angle' number.", op, spec);
-                }
-                preview.emplace("angle", number_value(*angle));
+            if (rotates) {
+                preview.emplace("angle", number_value(*requested.angle));
             } else {
-                preview.emplace("x", number_value(number_arg(*args, "x").value_or(0.0)));
-                preview.emplace("y", number_value(number_arg(*args, "y").value_or(0.0)));
+                const auto reported = [](const std::optional<double>& given, double value) {
+                    return given.has_value() ? number_value(*given)
+                                             : runtime_number_value({static_cast<float>(value)});
+                };
+                preview.emplace("x", reported(requested.x, key.x));
+                preview.emplace("y", reported(requested.y, key.y));
             }
+            preview.emplace("interpolation", timeline_interpolation_value(key.interpolation));
             return make_success(
                 "Transform keyframe validated.",
                 op,
@@ -669,35 +784,9 @@ AgentDispatchResult handle_editing_operation(
             return make_error(transaction.error()->format(), op, spec, "transaction_active");
         }
 
-        TransformKeyframePatch patch;
-        if (channel == TransformTimelineChannel::Rotate) {
-            const auto angle = number_arg(*args, "angle");
-            if (!angle.has_value()) {
-                return make_error("rotate channel requires 'angle' number.", op, spec);
-            }
-            patch.angle = *angle;
-        } else {
-            if (const auto x = number_arg(*args, "x")) {
-                patch.x = *x;
-            }
-            if (const auto y = number_arg(*args, "y")) {
-                patch.y = *y;
-            }
-        }
-        upsert_transform_keyframe(
-            *transaction.project(),
-            skeleton,
-            *anim_name,
-            *bone_name,
-            channel,
-            *time,
-            patch);
-
-        if (const std::string auto_curve_error =
-                resolve_agent_auto_curves(transaction.project());
-            !auto_curve_error.empty()) {
+        if (std::string error = apply(*transaction.project()); !error.empty()) {
             transaction.cancel();
-            return make_error(auto_curve_error, op, spec, "invalid_request");
+            return make_error(std::move(error), op, spec);
         }
         if (auto result = commit_or_error(
                 transaction,
@@ -749,9 +838,10 @@ AgentDispatchResult handle_editing_operation(
             return make_error(transaction.error()->format(), op, spec, "transaction_active");
         }
         ProjectData& project = *transaction.project();
-        TransformTimelineEdit* edit =
-            project.find_transform_timeline_edit(*anim_name, *bone_name, channel);
+        TransformTimelineEdit* edit = ensure_transform_timeline_edit(
+            project, skeleton, *anim_name, *bone_name, channel);
         if (edit == nullptr) {
+            transaction.cancel();
             return make_error("Timeline edit not found.", op, spec, "not_found");
         }
         auto key_it = std::find_if(
@@ -761,6 +851,7 @@ AgentDispatchResult handle_editing_operation(
                 return std::abs(keyframe.time - *time) < kKeyTimeEpsilon;
             });
         if (key_it == edit->keyframes.end()) {
+            transaction.cancel();
             return make_error("Keyframe not found at that time.", op, spec, "not_found");
         }
         {
@@ -776,6 +867,14 @@ AgentDispatchResult handle_editing_operation(
                 transaction.cancel();
                 return make_error(rejection, op, spec, "invalid_request");
             }
+        }
+        if (edit->keyframes.size() <= 1U) {
+            transaction.cancel();
+            return make_error(
+                "The last transform key of a timeline cannot be removed.",
+                op,
+                spec,
+                "invalid_request");
         }
         edit->keyframes.erase(key_it);
 
@@ -945,11 +1044,25 @@ AgentDispatchResult handle_timeline_editing_operation(
             return make_error(std::move(selector_error), op, spec);
         }
 
-        const bool snap = bool_arg(args, "snap", true);
+        const bool snap = bool_arg(args, "snap");
         const double frames_per_second =
             number_arg(*args, "frames_per_second")
                 .value_or(session.project()->editor_metadata.timeline.frames_per_second);
-        const auto apply = [&](ProjectData* project) {
+        double delta = *requested_delta;
+        if (snap) {
+            const auto earliest = std::min_element(
+                selectors.begin(), selectors.end(), [](const auto& left, const auto& right) {
+                    return left.time < right.time;
+                });
+            const auto snapped = marrow::editor::timeline_model::snap_delta_to_frames(
+                earliest->time, delta, frames_per_second);
+            if (!snapped.has_value()) {
+                return make_error(
+                    "timeline.retime_keyframes frames per second must be positive.", op, spec);
+            }
+            delta = *snapped;
+        }
+        const auto materialize = [&](ProjectData* project) {
             for (const TimelineKeySelector& selector : selectors) {
                 switch (selector.kind) {
                 case TimelineKeyKind::Transform:
@@ -1003,8 +1116,29 @@ AgentDispatchResult handle_timeline_editing_operation(
                     break;
                 }
             }
-            return retime_keyframes(
-                project, selectors, *requested_delta, snap, frames_per_second);
+        };
+        const auto apply = [&](ProjectData* project) {
+            materialize(project);
+            return retime_keyframes(project, selectors, delta, false, frames_per_second);
+        };
+        // A drag in the editor gets as far as `applied_delta`, but this caller named a delta.
+        const auto moved_as_asked = [&](const TimelineRetimeResult& result) {
+            return result && std::abs(result.applied_delta - delta) <= kKeyTimeEpsilon;
+        };
+        // The limits are those of the unmoved keys, so an open transaction is cancelled first.
+        const auto refusal = [&](const TimelineRetimeResult& result) {
+            std::string error = result.error;
+            if (result) {
+                ProjectData unmoved = *session.project();
+                materialize(&unmoved);
+                error = retime_refusal(
+                    marrow::editor::timeline_retime_limits(unmoved, selectors),
+                    selectors,
+                    *requested_delta,
+                    delta);
+            }
+            const std::string code(classify_timeline_key_error(error));
+            return make_error(std::move(error), op, spec, code);
         };
         const auto response_delta = [&](const TimelineRetimeResult& result, bool dry_run) {
             json::Value::Object response;
@@ -1020,8 +1154,8 @@ AgentDispatchResult handle_timeline_editing_operation(
         if (bool_arg(args, "dry_run")) {
             ProjectData candidate = *session.project();
             const TimelineRetimeResult result = apply(&candidate);
-            if (!result) {
-                return make_error(result.error, op, spec, "not_found");
+            if (!moved_as_asked(result)) {
+                return refusal(result);
             }
             return make_success(
                 "Timeline retime validated.", op, spec, response_delta(result, true));
@@ -1039,9 +1173,9 @@ AgentDispatchResult handle_timeline_editing_operation(
             return make_error(transaction.error()->format(), op, spec, "transaction_active");
         }
         const TimelineRetimeResult result = apply(transaction.project());
-        if (!result) {
+        if (!moved_as_asked(result)) {
             transaction.cancel();
-            return make_error(result.error, op, spec, "not_found");
+            return refusal(result);
         }
         if (!result.changed) {
             transaction.cancel();
@@ -1712,10 +1846,9 @@ AgentDispatchResult handle_timeline_editing_operation(
             json::Value boundary_time;
             json::Value boundary;
         };
-        // The boundary key is reported using the `.marrow` keyframe encoding so
-        // a caller can compare it against the stored bytes. A deform boundary
-        // reports its vertex count instead of hundreds of offsets: the response
-        // is a report, not a copy.
+        // The boundary key is reported in the units and the number format of
+        // `timeline.keys`. A deform boundary reports its vertex count instead of
+        // hundreds of offsets: the response is a report, not a copy.
         const auto collect = [&](const ProjectData& project) {
             std::vector<LaneReport> reports;
             reports.reserve(lanes.size());
@@ -1727,7 +1860,8 @@ AgentDispatchResult handle_timeline_editing_operation(
                 const auto* animation = skeleton.find_animation(lane.animation_name);
                 std::optional<double> boundary_time;
                 if (animation != nullptr && animation->explicit_duration.has_value()) {
-                    entry.duration = number_value(*animation->explicit_duration);
+                    entry.duration = runtime_number_value(
+                        {static_cast<float>(*animation->explicit_duration)});
                     boundary_time = static_cast<double>(
                         static_cast<marrow::runtime::AnimationScalar>(
                             *animation->explicit_duration));
@@ -1738,11 +1872,11 @@ AgentDispatchResult handle_timeline_editing_operation(
                     if (edit->keyframes.size() < 2U || !boundary_time.has_value()) return;
                     const auto& key = edit->keyframes.back();
                     if (std::abs(key.time - *boundary_time) > 1e-6) return;
-                    entry.boundary_time = number_value(key.time);
+                    entry.boundary_time = timeline_time_value(key.time);
                     json::Value::Object encoded;
-                    encoded.emplace("time", number_value(key.time));
+                    encoded.emplace("time", timeline_time_value(key.time));
                     encoded.emplace(
-                        "curve", interpolation_curve_value(key.interpolation));
+                        "curve", timeline_interpolation_value(key.interpolation));
                     entry.boundary = object_value(std::move(encoded));
                 };
                 switch (lane.kind) {
@@ -1753,10 +1887,18 @@ AgentDispatchResult handle_timeline_editing_operation(
                     if (edit != nullptr && entry.boundary.is_object()) {
                         const auto& key = edit->keyframes.back();
                         if (lane.transform_channel == TransformTimelineChannel::Rotate) {
-                            entry.boundary.as_object()["angle"] = number_value(key.angle);
+                            // A project can hold keys of a bone that its skeleton lost.
+                            const auto bone = skeleton.find_bone_index(lane.bone_name);
+                            entry.boundary.as_object()["angle"] = runtime_number_value(
+                                {bone.has_value()
+                                     ? skeleton.bones()[*bone].setup_pose.rotation
+                                     : 0.0F,
+                                 static_cast<float>(key.angle)});
                         } else {
-                            entry.boundary.as_object()["x"] = number_value(key.x);
-                            entry.boundary.as_object()["y"] = number_value(key.y);
+                            entry.boundary.as_object()["x"] =
+                                runtime_number_value({static_cast<float>(key.x)});
+                            entry.boundary.as_object()["y"] =
+                                runtime_number_value({static_cast<float>(key.y)});
                         }
                     }
                     break;
@@ -1767,10 +1909,10 @@ AgentDispatchResult handle_timeline_editing_operation(
                     boundary_of(edit);
                     if (edit != nullptr && entry.boundary.is_object()) {
                         const auto& color = edit->keyframes.back().color;
-                        entry.boundary.as_object()["r"] = number_value(color.r);
-                        entry.boundary.as_object()["g"] = number_value(color.g);
-                        entry.boundary.as_object()["b"] = number_value(color.b);
-                        entry.boundary.as_object()["a"] = number_value(color.a);
+                        entry.boundary.as_object()["r"] = runtime_number_value({color.r});
+                        entry.boundary.as_object()["g"] = runtime_number_value({color.g});
+                        entry.boundary.as_object()["b"] = runtime_number_value({color.b});
+                        entry.boundary.as_object()["a"] = runtime_number_value({color.a});
                     }
                     break;
                 }
@@ -2008,9 +2150,7 @@ AgentDispatchResult handle_timeline_editing_operation(
                 op,
                 spec);
         }
-        // A scripted ratio is exact, so snapping is opt-in here while
-        // timeline.retime_keyframes defaults its pointer-shaped delta to on.
-        const bool snap = bool_arg(args, "snap", false);
+        const bool snap = bool_arg(args, "snap");
         const double frames_per_second =
             number_arg(*args, "frames_per_second")
                 .value_or(session.project()->editor_metadata.timeline.frames_per_second);
@@ -2378,7 +2518,7 @@ AgentDispatchResult handle_timeline_editing_operation(
                 "The last event key cannot be removed from an imported timeline.",
                 op,
                 spec,
-                "unsupported");
+                "invalid_request");
         }
         edit_it->keyframes.erase(key_it);
         if (auto result = commit_or_error(
@@ -2549,7 +2689,7 @@ AgentDispatchResult handle_timeline_editing_operation(
                 "The last deform key cannot be removed from an imported timeline.",
                 op,
                 spec,
-                "unsupported");
+                "invalid_request");
         }
         edit_it->keyframes.erase(key_it);
         if (auto result = commit_or_error(
@@ -2956,6 +3096,7 @@ AgentDispatchResult handle_timeline_editing_operation(
             }
         }
         bool removed = false;
+        bool only_key = false;
         if (op == "remove_slot_color_keyframe") {
             SlotColorTimelineEdit* materialized = ensure_slot_color_timeline_edit(
                 project, skeleton, *anim_name, *slot_name);
@@ -2972,6 +3113,8 @@ AgentDispatchResult handle_timeline_editing_operation(
                     if (edit_it->keyframes.size() > 1U) {
                         edit_it->keyframes.erase(key_it);
                         removed = true;
+                    } else {
+                        only_key = true;
                     }
                 }
             }
@@ -2992,9 +3135,21 @@ AgentDispatchResult handle_timeline_editing_operation(
                     if (edit_it->keyframes.size() > 1U) {
                         edit_it->keyframes.erase(key_it);
                         removed = true;
+                    } else {
+                        only_key = true;
                     }
                 }
             }
+        }
+        if (only_key) {
+            transaction.cancel();
+            return make_error(
+                op == "remove_slot_color_keyframe"
+                    ? "The last slot color key of a timeline cannot be removed."
+                    : "The last attachment key of a timeline cannot be removed.",
+                op,
+                spec,
+                "invalid_request");
         }
         if (!removed) {
             transaction.cancel();
@@ -3347,7 +3502,7 @@ AgentDispatchResult handle_timeline_editing_operation(
                 "The last draw-order key cannot be removed from an imported timeline.",
                 op,
                 spec,
-                "unsupported");
+                "invalid_request");
         }
 
         edit_it->keyframes.erase(key_it);

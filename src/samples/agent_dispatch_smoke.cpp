@@ -39,10 +39,11 @@ struct OperationExpectation {
     bool dry_run_supported;
 };
 
-constexpr std::array<OperationExpectation, 66> kExpectedOperations{{
+constexpr std::array<OperationExpectation, 69> kExpectedOperations{{
     {"operations.list", "inspection", false, false, false},
     {"scene.describe", "inspection", false, false, false},
     {"bones.list", "inspection", false, false, false},
+    {"bones.describe", "inspection", false, false, false},
     {"animation.list", "inspection", false, false, false},
     {"slots.list", "inspection", false, false, false},
     {"skins.list", "inspection", false, false, false},
@@ -50,6 +51,7 @@ constexpr std::array<OperationExpectation, 66> kExpectedOperations{{
     {"constraints.list", "inspection", false, false, false},
     {"parameters.list", "inspection", false, false, false},
     {"timeline.describe", "inspection", false, false, false},
+    {"timeline.keys", "inspection", false, false, false},
     {"mesh.describe", "inspection", false, false, false},
     {"project.diagnostics", "inspection", false, false, false},
     {"export.preview", "validation", false, false, false},
@@ -61,6 +63,7 @@ constexpr std::array<OperationExpectation, 66> kExpectedOperations{{
     {"agent.terminate", "management", false, false, false},
     {"undo", "edit", true, false, false},
     {"redo", "edit", true, false, false},
+    {"batch", "edit", true, false, true},
     {"parameter.set", "edit", true, false, true},
     {"deformer.create", "edit", true, false, true},
     {"keyform.capture", "edit", true, false, true},
@@ -1398,6 +1401,11 @@ int main(int argc, char** argv) {
         "{\"op\":\"scene.describe\"}");
     expect_scene_contains(harness, "scene.describe", scene, "slot_count");
     harness.invoke("bones.list", "{\"op\":\"bones.list\"}");
+    expect_scene_contains(
+        harness,
+        "bones.describe",
+        harness.invoke("bones.describe", "{\"op\":\"bones.describe\"}"),
+        "transform_source");
     harness.invoke("animation.list", "{\"op\":\"animation.list\"}");
     expect_scene_contains(
         harness,
@@ -1427,6 +1435,13 @@ int main(int argc, char** argv) {
         "timeline.describe initial",
         "{\"op\":\"timeline.describe\",\"args\":{\"animation\":\"idle\"}}");
     expect_scene_contains(harness, "timeline.describe initial", initial_timeline, "draw_order_keyframes");
+    expect_scene_contains(
+        harness,
+        "timeline.keys",
+        harness.invoke(
+            "timeline.keys",
+            "{\"op\":\"timeline.keys\",\"args\":{\"animation\":\"idle\"}}"),
+        "editor_left");
     const DispatchObservation initial_aim_timeline = harness.invoke(
         "timeline.describe aim initial",
         "{\"op\":\"timeline.describe\",\"args\":{\"animation\":\"aim\"}}");
@@ -3113,6 +3128,16 @@ int main(int argc, char** argv) {
             "merged edit key count",
             "two transform keys were not added");
     }
+    expect_scene_contains(
+        harness,
+        "batch dry run",
+        harness.invoke(
+            "batch dry run",
+            "{\"op\":\"batch\",\"args\":{\"dry_run\":true,\"commands\":[{\"op\":"
+            "\"set_transform\",\"args\":{\"animation\":\"idle\",\"bone\":\"root\","
+            "\"channel\":\"rotate\",\"time\":0.5,\"angle\":20}}]}}"),
+        "\"key_count\":1");
+    // The undo below also shows that the dry run left no entry of its own.
     harness.invoke("undo merged transform edits", "{\"op\":\"undo\"}");
     const auto undone_rotate_keyframes = expect_export_equivalence(
         harness,
@@ -3204,7 +3229,7 @@ int main(int argc, char** argv) {
 
     // MAR-179: the three runtime-backed IK fields the handler never read. The
     // dry run and the live delta must be identical apart from "dry_run" --
-    // AGENTS.md records that invariant for the other three constraint families,
+    // docs/agent-notes/history/MAR-179.md records that invariant for the other three constraint families,
     // and edit_ik_constraint was the one that did not hold it (it returned no
     // scene_delta at all on the live path).
     const DispatchObservation ik_parameters_dry_run = harness.invoke(

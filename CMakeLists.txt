@@ -506,6 +506,9 @@ add_library(marrow_editor STATIC
     src/editor/psd_import.cpp
     src/editor/project.cpp
     src/editor/project_io.cpp
+    src/editor/project_backup.cpp
+    src/editor/project_live.cpp
+    src/editor/project_lock.cpp
     src/editor/project_parse.cpp
     src/editor/project_runtime.cpp
     src/editor/project_overlay.cpp
@@ -525,6 +528,9 @@ add_library(marrow_editor STATIC
     src/editor/session.cpp
     src/editor/constraint_catalog.cpp
     src/editor/agent_dispatch.cpp
+    src/editor/agent_operation_schemas.cpp
+    src/editor/agent_timeline_keys.cpp
+    src/editor/agent_handlers_batch.cpp
     src/editor/agent_handlers_inspection.cpp
     src/editor/agent_handlers_editing.cpp
     src/editor/agent_handlers_constraints.cpp
@@ -549,6 +555,39 @@ target_link_libraries(marrow_editor
 
 if(WIN32)
     target_link_libraries(marrow_editor PRIVATE shell32 ole32)
+endif()
+
+add_executable(marrow
+    src/cli/main.cpp
+    src/cli/argument_check.cpp
+    src/cli/command_line.cpp
+    src/cli/commands.cpp
+    src/cli/render.cpp
+    src/cli/undo_store.cpp
+)
+
+target_include_directories(marrow PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/editor
+    ${PROJECT_SOURCE_DIR}/src/renderer
+)
+
+target_link_libraries(marrow PRIVATE marrow_editor)
+
+if(APPLE)
+    target_sources(marrow PRIVATE
+        src/cli/offscreen_metal.mm
+        src/renderer/gpu_readback_metal.mm
+    )
+    set_source_files_properties(
+        src/cli/offscreen_metal.mm
+        src/renderer/gpu_readback_metal.mm
+        PROPERTIES COMPILE_FLAGS "-fobjc-arc"
+    )
+    target_compile_definitions(marrow PRIVATE SOKOL_METAL)
+    target_link_libraries(marrow PRIVATE marrow_renderer_core)
+else()
+    target_sources(marrow PRIVATE src/cli/offscreen_unsupported.cpp)
+    target_link_libraries(marrow PRIVATE marrow_renderer_commands)
 endif()
 
 add_executable(marrow_bootstrap
@@ -655,6 +694,15 @@ target_include_directories(marrow_timeline_model_tests
 )
 
 target_link_libraries(marrow_timeline_model_tests
+    PRIVATE
+        marrow_editor
+)
+
+add_executable(marrow_rig_rule_tests
+    src/tests/rig_rule_tests.cpp
+)
+
+target_link_libraries(marrow_rig_rule_tests
     PRIVATE
         marrow_editor
 )
@@ -896,6 +944,8 @@ add_library(marrow_editor_shell_core STATIC
     src/editor/shell_core.cpp
     src/editor/shell_gesture_lifecycle.cpp
     src/editor/shell_file_paths.cpp
+    src/editor/shell_live_project.cpp
+    src/editor/shell_person_input.cpp
     src/editor/shell_preferences.cpp
     src/editor/shell_recent_projects.cpp
     src/editor/shell_preview.cpp
@@ -984,6 +1034,9 @@ if(BUILD_TESTING)
         MARROW_ENABLE_HEADLESS_SMOKE=1)
     target_link_libraries(marrow_editor_shell_smoke PRIVATE marrow_editor_shell_core)
     list(APPEND MARROW_SHELL_HOST_TARGETS marrow_editor_shell_smoke)
+
+    add_executable(marrow_live_host src/tests/live_host.cpp)
+    target_link_libraries(marrow_live_host PRIVATE marrow_editor_shell_core)
 
     add_executable(marrow_shell_lifecycle_tests src/tests/shell_lifecycle_tests.cpp)
     target_link_libraries(marrow_shell_lifecycle_tests PRIVATE marrow_editor_shell_core)
@@ -1086,16 +1139,16 @@ if(MARROW_ENABLE_DISPLAY_TESTS)
     )
     if(APPLE)
         target_sources(marrow_gpu_parity_smoke PRIVATE
-            src/tests/gpu_readback_metal.mm
+            src/renderer/gpu_readback_metal.mm
         )
         set_source_files_properties(
-            src/tests/gpu_readback_metal.mm
+            src/renderer/gpu_readback_metal.mm
             PROPERTIES COMPILE_FLAGS "-fobjc-arc"
         )
         target_compile_definitions(marrow_gpu_parity_smoke PRIVATE SOKOL_METAL)
     else()
         target_sources(marrow_gpu_parity_smoke PRIVATE
-            src/tests/gpu_readback_gl.cpp
+            src/renderer/gpu_readback_gl.cpp
         )
         target_compile_definitions(marrow_gpu_parity_smoke PRIVATE SOKOL_GLCORE)
         if(WIN32)
@@ -1107,7 +1160,7 @@ if(MARROW_ENABLE_DISPLAY_TESTS)
     target_include_directories(marrow_gpu_parity_smoke PRIVATE
         ${PROJECT_SOURCE_DIR}/external
         ${PROJECT_SOURCE_DIR}/src/editor
-        ${PROJECT_SOURCE_DIR}/src/tests
+        ${PROJECT_SOURCE_DIR}/src/renderer
     )
     target_link_libraries(marrow_gpu_parity_smoke PRIVATE
         marrow_renderer_core
@@ -1267,6 +1320,15 @@ if(BUILD_TESTING)
     set_tests_properties(marrow.timeline_graph_model PROPERTIES
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         LABELS "editor;timeline;graph;unit;noninteractive"
+    )
+
+    add_test(
+        NAME marrow.rig_rules
+        COMMAND marrow_rig_rule_tests
+    )
+    set_tests_properties(marrow.rig_rules PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        LABELS "runtime;editor;unit;noninteractive"
     )
 
     add_test(
@@ -1444,6 +1506,74 @@ if(BUILD_TESTING)
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         LABELS "editor;agent;socket;unit;noninteractive"
         TIMEOUT 30
+    )
+
+    add_test(
+        NAME marrow.operation_schemas
+        COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tools/mcp/export_operation_schemas.py --check
+    )
+    set_tests_properties(marrow.operation_schemas PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        LABELS "editor;agent;cli;guardrail;unit;noninteractive"
+        TIMEOUT 30
+    )
+
+    add_executable(marrow_agent_headless_tests
+        src/tests/agent_headless_tests.cpp
+    )
+    target_link_libraries(marrow_agent_headless_tests PRIVATE marrow_editor)
+    add_test(NAME marrow.agent_headless COMMAND marrow_agent_headless_tests)
+    set_tests_properties(marrow.agent_headless PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        LABELS "editor;agent;unit;noninteractive"
+        TIMEOUT 60
+    )
+
+    add_executable(marrow_project_live_tests
+        src/tests/project_live_tests.cpp
+    )
+    target_link_libraries(marrow_project_live_tests PRIVATE marrow_editor)
+    add_test(NAME marrow.project_live COMMAND marrow_project_live_tests)
+    set_tests_properties(marrow.project_live PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        LABELS "editor;agent;unit;noninteractive"
+        TIMEOUT 60
+    )
+
+    add_test(
+        NAME marrow.cli
+        COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tools/tests/test_marrow_cli.py $<TARGET_FILE:marrow>
+    )
+    set_tests_properties(marrow.cli PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        LABELS "editor;agent;cli;smoke;noninteractive"
+        TIMEOUT 120
+    )
+
+    add_test(
+        NAME marrow.live
+        COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tools/tests/test_marrow_live.py
+                $<TARGET_FILE:marrow> $<TARGET_FILE:marrow_live_host>
+    )
+    add_test(
+        NAME marrow.editor_disk_changes
+        COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tools/tests/test_editor_disk_changes.py
+                $<TARGET_FILE:marrow> $<TARGET_FILE:marrow_live_host>
+    )
+    add_test(
+        NAME marrow.editor_text_fields
+        COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tools/tests/test_editor_text_fields.py
+                $<TARGET_FILE:marrow> $<TARGET_FILE:marrow_live_host>
+    )
+    set_tests_properties(marrow.live marrow.editor_disk_changes marrow.editor_text_fields PROPERTIES
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        LABELS "editor;agent;cli;smoke;noninteractive"
+        TIMEOUT 180
     )
 
     # MAR-189. Built since MAR-176 and never run by CTest, so MAR-188's whole

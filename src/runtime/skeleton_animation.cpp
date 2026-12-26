@@ -102,6 +102,25 @@ bool is_zero_offset_vector(const std::vector<AnimationScalar>& vertex_offsets) {
         });
 }
 
+/// Whether a key that names the slot's setup attachment has no effect, whatever skins are active.
+bool setup_attachment_key_is_redundant(
+    const std::vector<SkinData>& skins,
+    std::size_t slot_index,
+    std::string_view setup_attachment) {
+    bool name_is_known = false;
+    bool default_skin_holds_it = false;
+    bool other_skin_fills_slot = false;
+    for (const SkinData& skin : skins) {
+        name_is_known = name_is_known || skin.find_attachment(setup_attachment) != nullptr;
+        if (skin.name == "default") {
+            default_skin_holds_it = skin.find_attachment(slot_index, setup_attachment) != nullptr;
+        } else if (skin.find_attachment(slot_index) != nullptr) {
+            other_skin_fills_slot = true;
+        }
+    }
+    return !name_is_known || (default_skin_holds_it && !other_skin_fills_slot);
+}
+
 template <typename Timeline, typename Predicate>
 void erase_matching_timelines(std::vector<Timeline>* timelines, Predicate&& predicate) {
     timelines->erase(
@@ -264,7 +283,8 @@ void AnimationData::prepare_sampling_context(SamplingContext* context, double ti
 
 void AnimationData::prune_constant_timelines(
     const std::vector<BoneData>& bones,
-    const std::vector<SlotData>& slots) {
+    const std::vector<SlotData>& slots,
+    const std::vector<SkinData>& skins) {
     // A pose-identical key after time zero still authors the clip boundary and
     // must remain available to inferred_duration().
     erase_matching_timelines(&bone_rotate_timelines, [&](const BoneRotateTimeline& timeline) {
@@ -306,7 +326,10 @@ void AnimationData::prune_constant_timelines(
     erase_matching_timelines(&slot_attachment_timelines, [&](const SlotAttachmentTimeline& timeline) {
         return has_single_key_at_origin(timeline) &&
             timeline.slot_index < slots.size() &&
-            timeline.keyframes.front().attachment_name == slots[timeline.slot_index].setup_attachment;
+            timeline.keyframes.front().attachment_name ==
+                slots[timeline.slot_index].setup_attachment &&
+            setup_attachment_key_is_redundant(
+                skins, timeline.slot_index, slots[timeline.slot_index].setup_attachment);
     });
     erase_matching_timelines(&slot_color_timelines, [&](const SlotColorTimeline& timeline) {
         return has_single_key_at_origin(timeline) &&

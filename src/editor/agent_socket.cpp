@@ -255,9 +255,48 @@ ReceiveResult receive_some(
     return ReceiveResult::Error;
 }
 
+/// @brief Whether the client closed the connection. Says no while anything is left to read.
+bool client_left(SocketHandle socket) {
+    char next = 0;
+#if defined(_WIN32)
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(socket, &readable);
+    const timeval no_wait{};
+    return ::select(0, &readable, nullptr, nullptr, &no_wait) == 1 &&
+        ::recv(socket, &next, 1, MSG_PEEK) <= 0;
+#else
+    const ssize_t received = ::recv(socket, &next, 1U, MSG_PEEK | MSG_DONTWAIT);
+    const int error = errno;
+    return received == 0 ||
+        (received < 0 && !socket_error_would_block(error) && !socket_error_interrupted(error));
+#endif
+}
+
+json::Value rpc_response(const std::string& id, AgentDispatchResult result) {
+    json::Value::Object response;
+    response.emplace("jsonrpc", json::Value(std::string("2.0"), {}));
+    response.emplace("id", json::Value(id, {}));
+    response.emplace("result", AgentCommandDispatcher::result_to_json(std::move(result)));
+    return json::Value(std::move(response), {});
+}
+
+/// @param left Whether the client closed the connection, or only its sending side.
+json::Value withdrawn_response(const std::string& id, bool left) {
+    AgentDispatchResult result;
+    result.error_code = left ? "connection_closed" : "editor_busy";
+    result.message = left
+        ? "The connection was closed on the client's side before the editor took the command. "
+          "Nothing was done. Keep it open until the answer is there."
+        : "The editor did not take the command in time: the person is in the middle of a drag, of "
+          "typing, of a choice or of a dialog. Nothing was done. Try again.";
+    return rpc_response(id, std::move(result));
+}
+
 } // namespace
 
-AgentSocketServer::AgentSocketServer() = default;
+AgentSocketServer::AgentSocketServer(std::chrono::milliseconds withdraw_after)
+    : withdraw_after_(withdraw_after) {}
 
 AgentSocketServer::~AgentSocketServer() {
     stop();
@@ -320,6 +359,11 @@ void AgentSocketServer::stop() {
     }
 }
 
+bool AgentSocketServer::has_commands() {
+    const std::lock_guard<std::mutex> lock(request_mutex_);
+    return !requests_.empty();
+}
+
 std::size_t AgentSocketServer::drain_commands(
     marrow::editor::AgentCommandContext& context) {
     std::queue<AgentCommandRequest> local_requests;
@@ -336,20 +380,21 @@ std::size_t AgentSocketServer::drain_commands(
         auto dispatch_result =
             marrow::editor::AgentCommandDispatcher::dispatch(context, request.command);
 
-        json::Value::Object rpc_response;
-        rpc_response.emplace("jsonrpc", json::Value(std::string("2.0"), {}));
-        rpc_response.emplace("id", json::Value(request.id, {}));
-        rpc_response.emplace(
-            "result",
-            marrow::editor::AgentCommandDispatcher::result_to_json(
-                std::move(dispatch_result)));
-
+        json::Value response = rpc_response(request.id, std::move(dispatch_result));
         std::lock_guard<std::mutex> lock(response_mutex_);
-        responses_.push_back(
-            {request.id, json::Value(std::move(rpc_response), {})});
+        responses_.push_back({request.id, std::move(response)});
         ++dispatched_count;
     }
     return dispatched_count;
+}
+
+bool AgentSocketServer::withdraw_command() {
+    const std::lock_guard<std::mutex> lock(request_mutex_);
+    if (requests_.empty()) {
+        return false;
+    }
+    requests_.pop();
+    return true;
 }
 
 void AgentSocketServer::listen_loop(int port) {
@@ -491,8 +536,10 @@ void AgentSocketServer::listen_loop(int port) {
                     constexpr std::string_view parse_error =
                         "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32700,"
                         "\"message\":\"Parse error\"},\"id\":null}\n";
-                    disconnect_client = !send_all(
-                        client.get(), parse_error, running_);
+                    // What follows is not to be trusted either: a web page can POST
+                    // here, and its body would come next as a line of its own.
+                    send_all(client.get(), parse_error, running_);
+                    disconnect_client = true;
                     continue;
                 }
 
@@ -509,6 +556,7 @@ void AgentSocketServer::listen_loop(int port) {
                 }
 
                 bool responded = false;
+                const auto withdraw_at = std::chrono::steady_clock::now() + withdraw_after_;
                 while (running_.load() && !responded) {
                     std::string serialized_response;
                     {
@@ -525,6 +573,16 @@ void AgentSocketServer::listen_loop(int port) {
                             responses_.erase(response);
                             responded = true;
                         }
+                    }
+                    // A client that has left may have sent its command long ago, while
+                    // another one held the listener.
+                    const bool left = !responded && client_left(client.get());
+                    if (!responded &&
+                        (left || std::chrono::steady_clock::now() >= withdraw_at) &&
+                        withdraw_command()) {
+                        serialized_response =
+                            json::serialize_compact(withdrawn_response(request_id, left)) + "\n";
+                        responded = true;
                     }
                     if (responded) {
                         disconnect_client = !send_all(

@@ -50,9 +50,9 @@ async def test(parameter_only=False):
     registry_names = [row["name"] for row in registry_rows]
     mcp_tools = inspection.get_tools() + editing.get_tools()
     mcp_names = [tool.name for tool in mcp_tools]
-    assert len(registry_names) == 66
+    assert len(registry_names) == 69
     assert len(registry_names) == len(set(registry_names))
-    assert len(mcp_names) == 66
+    assert len(mcp_names) == 69
     assert len(mcp_names) == len(set(mcp_names))
     assert set(registry_names) == set(mcp_names)
 
@@ -75,7 +75,7 @@ async def test(parameter_only=False):
             "The C++ handler reads it, so an MCP client that never sees the "
             "property cannot reach the behaviour."
         )
-    assert ik_properties["softness"] == {"type": ["number", "null"]}
+    assert ik_properties["softness"] == {"type": ["number", "null"], "minimum": 0}
     assert ik_properties["compress"] == {"type": ["boolean", "null"]}
     assert ik_properties["stretch"] == {"type": ["boolean", "null"]}
     # `merge` is a fourth, older parity gap: the C++ handler has always read
@@ -85,7 +85,7 @@ async def test(parameter_only=False):
     assert mcp_by_name["edit_ik_constraint"].inputSchema["required"] == ["name"]
 
     # MAR-189 M1. The registry count does not move -- `import.psd_layers` already
-    # existed -- so neither of the 66 assertions above can see this story. What
+    # existed -- so neither of the count assertions above can see this story. What
     # moved is one PROPERTY on one existing tool, asserted against the schema
     # object for the same reason MAR-179's four are: a wire-level call carrying
     # `staging_root` succeeds whether or not the schema declares it, so a sequence

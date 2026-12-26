@@ -831,7 +831,7 @@ private:
             BlendState{BlendFactor::One, BlendFactor::Zero});
         configure_depth_stencil_format(&pipeline_desc);
         configure_single_color_layout(&pipeline_desc);
-        pipeline_desc.colors[0].write_mask = static_cast<sg_color_mask>(0);
+        pipeline_desc.colors[0].write_mask = SG_COLORMASK_NONE;
         pipeline_desc.colors[0].blend.enabled = false;
         pipeline_desc.stencil.enabled = true;
         pipeline_desc.stencil.front.compare = SG_COMPAREFUNC_EQUAL;

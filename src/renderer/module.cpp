@@ -1807,15 +1807,43 @@ RenderPoint normalized_uv(double x, double y, const runtime::AtlasData& atlas) {
     return {x / atlas.info().width, y / atlas.info().height};
 }
 
+/// Texture coordinate of a point of the upright region image, `u` and `v` counted from
+/// its top left corner. The page holds the image turned counter-clockwise by `rotate`.
 RenderPoint mesh_uv(
     double u,
     double v,
     const runtime::AtlasRegion& region,
     const runtime::AtlasData& atlas) {
-    return normalized_uv(
-        region.x + (u * region.width),
-        region.y + (v * region.height),
-        atlas);
+    double page_x = u * region.width;
+    double page_y = v * region.height;
+    if (region.rotate_degrees == 90.0) {
+        page_x = v * region.height;
+        page_y = (1.0 - u) * region.width;
+    } else if (region.rotate_degrees == 180.0) {
+        page_x = (1.0 - u) * region.width;
+        page_y = (1.0 - v) * region.height;
+    } else if (region.rotate_degrees == 270.0) {
+        page_x = (1.0 - v) * region.height;
+        page_y = u * region.width;
+    }
+    return normalized_uv(region.x + page_x, region.y + page_y, atlas);
+}
+
+/// The upright region image around its origin, y up: bottom left, bottom right, top
+/// right, top left.
+std::array<RegionAttachmentVertex, 4> region_quad(
+    const runtime::AtlasRegion& region,
+    const runtime::AtlasData& atlas) {
+    const double left = -region.origin_x;
+    const double right = region.width - region.origin_x;
+    const double top = region.origin_y;
+    const double bottom = region.origin_y - region.height;
+    return {{
+        {{left, bottom}, mesh_uv(0.0, 1.0, region, atlas)},
+        {{right, bottom}, mesh_uv(1.0, 1.0, region, atlas)},
+        {{right, top}, mesh_uv(1.0, 0.0, region, atlas)},
+        {{left, top}, mesh_uv(0.0, 0.0, region, atlas)},
+    }};
 }
 
 std::string slot_error(std::size_t slot_index, std::string_view message) {
@@ -2084,18 +2112,7 @@ std::optional<std::string> build_slot_record(
     }
 
     const runtime::BoneWorldTransform& bone_world = bone_world_transforms[slot.bone_index];
-    const std::array<RenderPoint, 4> local_corners{{
-        {-region->origin_x, -region->origin_y},
-        {region->width - region->origin_x, -region->origin_y},
-        {region->width - region->origin_x, region->height - region->origin_y},
-        {-region->origin_x, region->height - region->origin_y},
-    }};
-    const std::array<RenderPoint, 4> uv_corners{{
-        normalized_uv(region->x, region->y, atlas),
-        normalized_uv(region->x + region->width, region->y, atlas),
-        normalized_uv(region->x + region->width, region->y + region->height, atlas),
-        normalized_uv(region->x, region->y + region->height, atlas),
-    }};
+    const std::array<RegionAttachmentVertex, 4> quad = region_quad(*region, atlas);
 
     RegionAttachmentDrawCommand command;
     command.slot_name = slot.name;
@@ -2108,10 +2125,10 @@ std::optional<std::string> build_slot_record(
     command.color = slot_state.color;
     command.dark_color = slot_state.dark_color;
     for (std::size_t vertex_index = 0; vertex_index < command.vertices.size(); ++vertex_index) {
-        command.local_positions[vertex_index] = local_corners[vertex_index];
+        command.local_positions[vertex_index] = quad[vertex_index].position;
         command.vertices[vertex_index].position =
-            transform_point(bone_world, local_corners[vertex_index]);
-        command.vertices[vertex_index].uv = uv_corners[vertex_index];
+            transform_point(bone_world, quad[vertex_index].position);
+        command.vertices[vertex_index].uv = quad[vertex_index].uv;
     }
 
     record_out->draw_command = std::move(command);
@@ -3172,18 +3189,7 @@ PreparedSceneResult prepare_setup_pose_scene(
         }
 
         const runtime::BoneWorldTransform& bone_world = bone_world_transforms[slot.bone_index];
-        const std::array<RenderPoint, 4> local_corners{{
-            {-region->origin_x, -region->origin_y},
-            {region->width - region->origin_x, -region->origin_y},
-            {region->width - region->origin_x, region->height - region->origin_y},
-            {-region->origin_x, region->height - region->origin_y},
-        }};
-        const std::array<RenderPoint, 4> uv_corners{{
-            normalized_uv(region->x, region->y, atlas),
-            normalized_uv(region->x + region->width, region->y, atlas),
-            normalized_uv(region->x + region->width, region->y + region->height, atlas),
-            normalized_uv(region->x, region->y + region->height, atlas),
-        }};
+        const std::array<RegionAttachmentVertex, 4> quad = region_quad(*region, atlas);
 
         RegionAttachmentDrawCommand command;
         command.slot_name = slot.name;
@@ -3198,10 +3204,10 @@ PreparedSceneResult prepare_setup_pose_scene(
         command.dark_color = slot_states[slot_index].dark_color;
 
         for (std::size_t vertex_index = 0; vertex_index < command.vertices.size(); ++vertex_index) {
-            command.local_positions[vertex_index] = local_corners[vertex_index];
+            command.local_positions[vertex_index] = quad[vertex_index].position;
             command.vertices[vertex_index].position =
-                transform_point(bone_world, local_corners[vertex_index]);
-            command.vertices[vertex_index].uv = uv_corners[vertex_index];
+                transform_point(bone_world, quad[vertex_index].position);
+            command.vertices[vertex_index].uv = quad[vertex_index].uv;
         }
 
         apply_region_mask_geometry(&command, active_clips);

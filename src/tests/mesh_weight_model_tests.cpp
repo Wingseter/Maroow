@@ -958,8 +958,8 @@ void test_generate_fixture_table(TestSuite& suite) {
     // carries, and the one offset the fixture lacks -- arm_l on vertex 0 -- is
     // the (-34, -90) MAR-175 recorded as "what setup requires" when it fixed the
     // paint-pose defect. The tolerance is 1e-5, set from Gate C's measurement
-    // that the float32 setup pose carries up to 3.9e-6 of error here; AGENTS.md
-    // describes that error as "~1e-6", which would not have covered it.
+    // that the float32 setup pose carries up to 3.9e-6 of error here;
+    // docs/agent-notes/history/MAR-175.md describes that error as "~1e-6", which would not have covered it.
     const auto authored_offset = [](std::size_t vertex_index, const std::string& bone)
         -> std::pair<double, double> {
         if (bone == "spine") {

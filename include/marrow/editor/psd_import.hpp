@@ -63,8 +63,10 @@ struct PsdImportResult {
 
 /**
  * @brief Imports a PSD document into a runtime skeleton bundle plus atlas metadata.
- * @param options Import paths and output settings for the conversion.
- * @return The imported runtime bundle or an error describing why import failed.
+ * @param options Import paths and output settings for the conversion. Relative paths
+ *     start at the working directory.
+ * @return The imported runtime bundle, with absolute paths, or an error describing why
+ *     import failed.
  */
 PsdImportResult import_psd_to_runtime_bundle(const PsdImportOptions& options);
 

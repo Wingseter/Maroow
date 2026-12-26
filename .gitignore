@@ -6,5 +6,6 @@ build-display/
 build-platform-release/
 build-msvc/
 .DS_Store
+__pycache__/
 .serena/memories/
 /build-*/

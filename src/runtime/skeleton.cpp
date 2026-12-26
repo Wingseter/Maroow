@@ -30,6 +30,11 @@ std::vector<AttachmentVertex> build_bone_tip_local_vectors(
     const std::vector<std::vector<std::size_t>>& children_map) {
     std::vector<AttachmentVertex> bone_tip_local_vectors(bones.size());
     for (std::size_t bone_index = 0; bone_index < children_map.size(); ++bone_index) {
+        if (bones[bone_index].length > 0.0F) {
+            bone_tip_local_vectors[bone_index].x = bones[bone_index].length;
+            continue;
+        }
+
         AttachmentVertex tip{};
         double best_length_squared = 0.0;
         for (const std::size_t child_index : children_map[bone_index]) {
@@ -113,7 +118,7 @@ SkeletonData::SkeletonData(
         &animations_,
         &skins_);
     for (AnimationData& animation : animations_) {
-        animation.prune_constant_timelines(bones_, slots_);
+        animation.prune_constant_timelines(bones_, slots_, skins_);
         animation.rebuild_bone_timeline_index(bones_.size());
     }
     bone_evaluation_order_ = detail::build_bone_evaluation_order(bones_);

@@ -146,8 +146,8 @@ enum class DiagnosticOverlayFamily {
  *
  * MAR-187 added this rather than reopening MAR-186 because MAR-186 had already
  * shipped and was under review when the gap was measured, and it uses none of
- * these fields itself. Recorded in `AGENTS.md` as a deliberate downstream
- * amendment, not as a precedent.
+ * these fields itself. Recorded in `docs/agent-notes/history/MAR-187.md` as a
+ * deliberate downstream amendment, not as a precedent.
  *
  * @par What the compiler does and does not police here
  * The `switch (issue.family)` that consumes this **is** policed — a new

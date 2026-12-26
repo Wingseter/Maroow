@@ -322,12 +322,17 @@ std::optional<LoadError> parse_regions(
                 document, region_value, "rotate", path, &region.rotate_degrees)) {
             return error;
         }
-        if (!std::isfinite(region.rotate_degrees)) {
+        // Not finite gives a remainder that is not a number, which is refused as well.
+        if (std::fmod(region.rotate_degrees, 90.0) != 0.0) {
             return validation_error(
                 document,
                 region_value.location(),
                 path + ".rotate",
-                "rotation must be finite");
+                "rotation must be a multiple of 90 degrees");
+        }
+        region.rotate_degrees = std::fmod(region.rotate_degrees, 360.0);
+        if (region.rotate_degrees < 0.0) {
+            region.rotate_degrees += 360.0;
         }
 
         const auto duplicate = std::find_if(

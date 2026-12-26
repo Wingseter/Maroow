@@ -13,8 +13,8 @@ namespace {
 /**
  * @brief Escapes one identity token, matching MAR-186's scheme exactly.
  *
- * Escaping here is NOT defensive. `AGENTS.md` records that a collision needs a
- * token whose neighbours are unconstrained, and that MAR-186 could construct one
+ * Escaping here is NOT defensive. `docs/agent-notes/code-facts.md` records that a
+ * collision needs a token whose neighbours are unconstrained, and that MAR-186 could construct one
  * in exactly one family because everywhere else the arity was fixed or the tokens
  * were closed enums. Here EVERY token is a free Photoshop string and the arity is
  * variable -- a layer at depth 1 and a layer at depth 2 build 2-token and 3-token
@@ -161,10 +161,11 @@ PsdReimportPlan plan_psd_reimport(
 
     PsdReimportPlan plan;
     plan.source_path = options.psd_path;
-    plan.staging_root = options.staging_root;
-    plan.staged_skeleton_path = options.staging_root / options.staged_skeleton_filename;
-    plan.staged_atlas_path = options.staging_root / options.staged_atlas_filename;
-    plan.staged_layers_directory = options.staging_root / "staged_layers";
+    // Absolute like the importer's result, which the texture path is compared with below.
+    plan.staging_root = std::filesystem::absolute(options.staging_root);
+    plan.staged_skeleton_path = plan.staging_root / options.staged_skeleton_filename;
+    plan.staged_atlas_path = plan.staging_root / options.staged_atlas_filename;
+    plan.staged_layers_directory = plan.staging_root / "staged_layers";
 
     // Every staged path is under the caller's root, checked BEFORE the importer
     // runs. Placement is the whole point: this began as a post-hoc check after

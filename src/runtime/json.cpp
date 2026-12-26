@@ -22,7 +22,13 @@ struct LineContext {
     std::string caret_excerpt;
 };
 
+bool continues_character(char byte) {
+    return (static_cast<unsigned char>(byte) & 0xC0U) == 0x80U;
+}
+
+/// @brief The line of `location`, or the part around it of a long one, and a caret below it.
 LineContext build_line_context(std::string_view text, const SourceLocation& location) {
+    constexpr std::size_t kLongestExcerpt = 120U;
     if (text.empty()) {
         return {};
     }
@@ -38,15 +44,31 @@ LineContext build_line_context(std::string_view text, const SourceLocation& loca
         ++line_end;
     }
 
-    std::string line{text.substr(line_start, line_end - line_start)};
-    std::size_t caret_column = location.column > 0 ? location.column - 1 : 0;
-    if (caret_column > line.size()) {
-        caret_column = line.size();
+    const std::string_view line = text.substr(line_start, line_end - line_start);
+    const std::size_t caret =
+        std::min(location.column > 0 ? location.column - 1 : 0, line.size());
+    std::size_t first = 0U;
+    std::size_t last = line.size();
+    if (line.size() > kLongestExcerpt) {
+        first = std::min(
+            caret - std::min(caret, kLongestExcerpt / 2U), line.size() - kLongestExcerpt);
+        last = first + kLongestExcerpt;
+        while (first < caret && continues_character(line[first])) {
+            ++first;
+        }
+        while (last > caret && last < line.size() && continues_character(line[last])) {
+            --last;
+        }
     }
 
+    const std::string before = first > 0U ? "..." : "";
+    const std::string_view in_front = line.substr(first, caret - first);
+    const auto characters_in_front = static_cast<std::size_t>(std::count_if(
+        in_front.begin(), in_front.end(), [](char byte) { return !continues_character(byte); }));
     return {
-        std::move(line),
-        std::string(caret_column, ' ') + '^',
+        before + std::string(line.substr(first, last - first)) +
+            (last < line.size() ? "..." : ""),
+        std::string(before.size() + characters_in_front, ' ') + '^',
     };
 }
 
@@ -92,9 +114,16 @@ private:
 
         switch (peek()) {
         case '{':
-            return parse_object();
-        case '[':
-            return parse_array();
+        case '[': {
+            if (depth_ == kMaxDepth) {
+                return fail(
+                    "more than " + std::to_string(kMaxDepth) + " nested arrays and objects");
+            }
+            ++depth_;
+            Value value = peek() == '{' ? parse_object() : parse_array();
+            --depth_;
+            return value;
+        }
         case '"':
             return parse_string();
         case 't':
@@ -508,8 +537,13 @@ private:
         return SourceLocation{line_, column_, index_};
     }
 
+    // Each level is a few stack frames, and the agent socket parses on a thread
+    // whose stack is 512 KB on macOS: about 200 levels.
+    static constexpr std::size_t kMaxDepth = 64U;
+
     std::string_view text_;
     std::filesystem::path source_path_;
+    std::size_t depth_{0};
     std::size_t index_{0};
     std::size_t line_{1};
     std::size_t column_{1};
@@ -856,7 +890,7 @@ LoadResult parse_document(std::string_view text, std::filesystem::path source_pa
 }
 
 LoadResult load_document(const std::filesystem::path& path) {
-    std::ifstream input(path);
+    std::ifstream input(path, std::ios::binary);
     if (!input) {
         LoadResult result;
         result.error = LoadError{

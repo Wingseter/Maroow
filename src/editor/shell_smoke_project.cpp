@@ -5668,8 +5668,8 @@ bool validate_mar182_dirty_prompt_mouse_smoke(const std::filesystem::path& proje
 //
 // EVERY case here is UI-FREE WITH RESPECT TO WIDGETS. They call
 // `activate_problem_row` and `refresh_problems_if_revised` directly, so they
-// prove the ROUTER and not that anything is drawn. AGENTS.md records the
-// MAR-178 worked example where deleting a button's body left that story's own
+// prove the ROUTER and not that anything is drawn. docs/agent-notes/frame-smoke.md
+// records the MAR-178 worked example where deleting a button's body left that story's own
 // scenario printing its full success line while the frame smoke failed by name;
 // F1 in shell_smoke_frames.cpp is the only case here that can see a widget.
 // ===========================================================================
@@ -6010,8 +6010,8 @@ bool validate_mar187_problems_shell_smoke(
         // refresh path did not move ANY of them -- it moves `preview_revision`,
         // which nothing here was reading. The case passed and the inversion was
         // recorded as "did not bite" until the mutation was moved and the
-        // snapshot widened. That is AGENTS.md's H4 in this story's own test
-        // code: an assertion that reads state a passing run leaves at its
+        // snapshot widened. That is H4 (docs/agent-notes/verification-lessons.md)
+        // in this story's own test code: an assertion that reads state a passing run leaves at its
         // default proves nothing.
         const std::string bytes_before =
             marrow::editor::serialize_project(*state.session.project());

@@ -2205,6 +2205,68 @@ AuthoringResult auto_extend_explicit_animation_durations(
     return {true, {}};
 }
 
+namespace {
+
+/** @brief The keys of a retime with the limits of their shared delta. */
+TimelineRetimeLimits resolve_retime(
+    const ProjectData& project,
+    const std::vector<TimelineKeySelector>& selectors,
+    std::vector<ResolvedTimelineKey>* resolved) {
+    TimelineRetimeLimits limits;
+    std::set<std::tuple<int, std::size_t, std::size_t>> identities;
+    resolved->reserve(selectors.size());
+    for (const TimelineKeySelector& selector : selectors) {
+        if (selector.animation_name.empty() || !std::isfinite(selector.time) ||
+            selector.time < 0.0) {
+            limits.error = "Timeline selectors require an animation and non-negative finite time.";
+            return limits;
+        }
+        const auto key = resolve_timeline_key(project, selector, &limits.error);
+        if (!key.has_value()) {
+            return limits;
+        }
+        const auto identity = std::make_tuple(
+            static_cast<int>(key->kind), key->timeline_index, key->key_index);
+        if (!identities.insert(identity).second) {
+            limits.error = "A timeline key was selected more than once.";
+            return limits;
+        }
+        resolved->push_back(*key);
+    }
+
+    limits.minimum_delta = -std::numeric_limits<double>::infinity();
+    limits.maximum_delta = std::numeric_limits<double>::infinity();
+    for (std::size_t index = 0U; index < resolved->size(); ++index) {
+        const ResolvedTimelineKey& key = (*resolved)[index];
+        const double minimum_before = limits.minimum_delta;
+        const double maximum_before = limits.maximum_delta;
+        include_resolved_retime_bounds(
+            project, key, *resolved, &limits.minimum_delta, &limits.maximum_delta);
+        if (limits.minimum_delta > minimum_before) {
+            limits.minimum_key = index;
+        }
+        if (limits.maximum_delta < maximum_before) {
+            limits.maximum_key = index;
+        }
+        if (!limits.loop_pinned_key.has_value() && resolved_key_is_loop_pinned(project, key)) {
+            limits.loop_pinned_key = index;
+        }
+    }
+    if (limits.minimum_delta > limits.maximum_delta) {
+        limits.error = "Selected timeline keys have inconsistent retime bounds.";
+    }
+    return limits;
+}
+
+} // namespace
+
+TimelineRetimeLimits timeline_retime_limits(
+    const ProjectData& project,
+    const std::vector<TimelineKeySelector>& selectors) {
+    std::vector<ResolvedTimelineKey> resolved;
+    return resolve_retime(project, selectors, &resolved);
+}
+
 TimelineRetimeResult retime_keyframes(
     ProjectData* project,
     const std::vector<TimelineKeySelector>& selectors,
@@ -2226,26 +2288,9 @@ TimelineRetimeResult retime_keyframes(
 
     ProjectData candidate = *project;
     std::vector<ResolvedTimelineKey> resolved;
-    resolved.reserve(selectors.size());
-    std::set<std::tuple<int, std::size_t, std::size_t>> identities;
-    for (const TimelineKeySelector& selector : selectors) {
-        if (selector.animation_name.empty() || !std::isfinite(selector.time) ||
-            selector.time < 0.0) {
-            return {{false, "Timeline selectors require an animation and non-negative finite time."},
-                    0.0,
-                    0U};
-        }
-        std::string error;
-        const auto key = resolve_timeline_key(candidate, selector, &error);
-        if (!key.has_value()) {
-            return {{false, std::move(error)}, 0.0, 0U};
-        }
-        const auto identity = std::make_tuple(
-            static_cast<int>(key->kind), key->timeline_index, key->key_index);
-        if (!identities.insert(identity).second) {
-            return {{false, "A timeline key was selected more than once."}, 0.0, 0U};
-        }
-        resolved.push_back(*key);
+    TimelineRetimeLimits limits = resolve_retime(candidate, selectors, &resolved);
+    if (!limits.error.empty()) {
+        return {{false, std::move(limits.error)}, 0.0, 0U};
     }
 
     double applied_delta = requested_delta;
@@ -2258,17 +2303,8 @@ TimelineRetimeResult retime_keyframes(
             earliest_original_time, applied_delta, frames_per_second);
     }
 
-    double minimum_delta = -std::numeric_limits<double>::infinity();
-    double maximum_delta = std::numeric_limits<double>::infinity();
-    for (const ResolvedTimelineKey& key : resolved) {
-        include_resolved_retime_bounds(
-            candidate, key, resolved, &minimum_delta, &maximum_delta);
-    }
-    if (minimum_delta > maximum_delta) {
-        return {{false, "Selected timeline keys have inconsistent retime bounds."}, 0.0, 0U};
-    }
     const double snapped_delta = applied_delta;
-    applied_delta = std::clamp(applied_delta, minimum_delta, maximum_delta);
+    applied_delta = std::clamp(applied_delta, limits.minimum_delta, limits.maximum_delta);
     if (snap_to_frames && applied_delta != snapped_delta) {
         // The clamp landed on a raw neighbour bound; re-snap inward so the
         // snap_to_frames contract still holds for the written keys. When no
@@ -2279,7 +2315,7 @@ TimelineRetimeResult retime_keyframes(
             ? std::floor(clamped_time / frame_seconds) * frame_seconds
             : std::ceil(clamped_time / frame_seconds) * frame_seconds;
         applied_delta = inward_time - earliest_original_time;
-        if (applied_delta < minimum_delta || applied_delta > maximum_delta) {
+        if (applied_delta < limits.minimum_delta || applied_delta > limits.maximum_delta) {
             return {{false, {}}, 0.0, resolved.size()};
         }
     }

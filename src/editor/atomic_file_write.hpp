@@ -38,12 +38,22 @@ void set_preference_rename_callback_for_testing(RenameCallback callback);
  * temporary's creation and the rename can leave one orphan `*.tmp.*` file beside
  * the destination; only handled failures clean up.
  *
+ * The new file has the permission bits of @p mode_source, or of @p destination when
+ * that is empty. If the file they come from does not exist, the umask decides.
+ *
  * @param subject Noun used in the error messages ("settings", "project").
+ * @param may_replace Asked whether the file at a path is the one the caller means to replace,
+ *        or to create if there is none. The first question comes when only the rename is
+ *        left. Where the system can swap two files a second one follows, about the file the
+ *        swap took out, so that nobody can write in between; `false` puts that file back.
+ *        Either answer of `false` fails the write.
  * @return Empty on success; otherwise a message naming the failed step and cause.
  */
 std::string write_file_atomically(
     const std::filesystem::path& destination,
     std::string_view text,
-    std::string_view subject);
+    std::string_view subject,
+    const std::filesystem::path& mode_source = {},
+    const std::function<bool(const std::filesystem::path&)>& may_replace = {});
 
 } // namespace marrow::editor::detail

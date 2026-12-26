@@ -103,6 +103,14 @@ typedef struct MarrowAtlasInfo {
     size_t region_count;
 } MarrowAtlasInfo;
 
+/* Page and region coordinates start at the top left, y down.
+ * x, y: top-left corner of the region's rectangle on the page.
+ * width, height: size of the upright image. With rotate_degrees 90 or 270 the rectangle
+ * on the page is height wide and width high.
+ * origin_x, origin_y: the pixel of the upright image that sits on the slot's bone. World y
+ * points up, so row r of the image is drawn at origin_y - r above the bone.
+ * rotate_degrees: 0, 90, 180 or 270, the counter-clockwise turn that the upright image was
+ * given before it was stored on the page. */
 typedef struct MarrowAtlasRegionInfo {
     MarrowStringView name;
     double x;

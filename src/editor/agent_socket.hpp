@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -25,9 +26,18 @@ struct AgentCommandResponse {
     marrow::runtime::json::Value result;
 };
 
+/**
+ * @brief How long a command waits for `drain_commands` before it is withdrawn.
+ *
+ * Shorter than the 30 s of `request_timeout` in tools/mcp/marrow_client.py: a client that gave
+ * up would not learn whether its command still runs, and might send it again.
+ */
+inline constexpr std::chrono::milliseconds kWithdrawCommandAfter{25'000};
+
 class AgentSocketServer {
 public:
-    AgentSocketServer();
+    explicit AgentSocketServer(
+        std::chrono::milliseconds withdraw_after = kWithdrawCommandAfter);
     ~AgentSocketServer();
 
     /**
@@ -44,6 +54,9 @@ public:
     /** @brief True while the listener thread is bound and accepting. */
     bool is_running() const noexcept { return running_.load(); }
 
+    /** @brief True while commands wait for `drain_commands`. */
+    bool has_commands();
+
     /**
      * @brief Drains pending agent commands on the main-thread command context.
      * Must be called from the main UI thread.
@@ -52,7 +65,10 @@ public:
 
 private:
     void listen_loop(int port);
+    /** @return False when `drain_commands` has taken the command and will answer it. */
+    bool withdraw_command();
 
+    const std::chrono::milliseconds withdraw_after_;
     std::thread thread_;
     std::atomic<bool> running_{false};
     static constexpr std::uintptr_t kInvalidSocketValue =
@@ -67,6 +83,7 @@ private:
     std::string token_;
 
     std::mutex request_mutex_;
+    /** At most one: the listener waits for the answer before it reads on. */
     std::queue<AgentCommandRequest> requests_;
 
     std::mutex response_mutex_;

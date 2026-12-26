@@ -224,8 +224,8 @@ std::string reset_preview_reference(
 std::optional<SafeFixKind> safe_fix_kind_for(std::string_view safe_fix_id) {
     // THE one list in this story the compiler cannot check. Nothing warns if a
     // fourth entry is added or one is misspelled, which is why X7 sweeps a
-    // corpus -- the three ids, the empty string, four near misses and all 66
-    // shipped agent operation names -- and asserts the accepted set is EXACTLY
+    // corpus -- the three ids, the empty string, four near misses and every
+    // shipped agent operation name -- and asserts the accepted set is EXACTLY
     // these three, as a named set difference.
     if (safe_fix_id == kSafeFixRemoveOrphanOverlay) {
         return SafeFixKind::RemoveOrphanOverlay;

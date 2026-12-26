@@ -840,6 +840,17 @@ bool scrub_timeline_time(
     return true;
 }
 
+void toggle_timeline_playback(ShellState* state) {
+    state->timeline_playing = !state->timeline_playing;
+    if (state->timeline_playing) {
+        refresh_preview_pose(state);
+    } else {
+        state->session.set_playing(false);
+    }
+    state->status_message =
+        (state->timeline_playing ? "Playing " : "Paused ") + state->selected_animation_name;
+}
+
 void advance_timeline_playback(ShellState* state, double delta_seconds) {
     if (!state->timeline_playing || delta_seconds <= 0.0) {
         return;

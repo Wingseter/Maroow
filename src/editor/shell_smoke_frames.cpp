@@ -63,7 +63,7 @@ bool render_headless_smoke_frames(
     for (int frame_index = 0; frame_index < frame_count; ++frame_index) {
         io.DeltaTime = 1.0f / 60.0f;
         ImGui::NewFrame();
-        draw_shell_frame(shell_state, io.DeltaTime);
+        draw_shell_frame(shell_state);
 
         const ImGuiWindow* agent_window = ImGui::FindWindowByName(kAgentWindowTitle);
         if (agent_window == nullptr || !agent_window->Active) {
@@ -1640,8 +1640,8 @@ bool render_headless_smoke_frames(
     //
     // A UI-free helper cannot observe a deleted widget: calling the function a
     // combo calls asserts the handler, not the combo, and such a case passes
-    // unchanged after the widget is removed. AGENTS.md records exactly that
-    // failure for MAR-178, whose own scenario printed success while the frame
+    // unchanged after the widget is removed. docs/agent-notes/frame-smoke.md
+    // records exactly that failure for MAR-178, whose own scenario printed success while the frame
     // smoke failed by name. S1-S6 are all UI-free; this is the only case that
     // can see the widget.
     {
@@ -1749,8 +1749,8 @@ bool render_headless_smoke_frames(
         // the dopesheet in `BeginTabBar("timeline_views")` +
         // `BeginTabItem("Dopesheet")`, and `BeginTabItem` pushes the tab's id,
         // so every widget below it is hashed against that instead of the
-        // window root. This is the exact hazard AGENTS.md's Headless Frame
-        // Smoke Notes records; the `Time` half of this case is what turned a
+        // window root. This is the exact hazard docs/agent-notes/frame-smoke.md
+        // records; the `Time` half of this case is what turned a
         // silent "widget absent" into a diagnosable broken seed. The chain
         // below reproduces `TabBarCalcTabID` for a non-docked tab.
         const ImGuiID tab_bar_id = timeline_window->GetID("timeline_views");
@@ -1899,7 +1899,7 @@ bool render_headless_smoke_frames(
     // The ONLY case in this story that can observe a widget. S1-S6 call
     // `activate_problem_row` and `apply_safe_fix` directly, so they assert the
     // ROUTER; every one of them passes unchanged if `draw_problems_window`'s
-    // body is deleted. AGENTS.md records the MAR-178 worked example where
+    // body is deleted. docs/agent-notes/frame-smoke.md records the MAR-178 case where
     // exactly that left a story's own scenario printing its success line.
     //
     // It is also the only detector for one real defect: wiring the Fix button to

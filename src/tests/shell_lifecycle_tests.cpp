@@ -1,3 +1,4 @@
+#include "../editor/session_shell_binding.hpp"
 #include "../editor/shell_state.hpp"
 #include "../editor/timeline_controller.hpp"
 #include "../editor/shell_theme.hpp"
@@ -11,8 +12,10 @@ ImFont* g_font_display = nullptr;
 ImFont* g_font_mono = nullptr;
 }
 
+#include <algorithm>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -296,6 +299,58 @@ int main() {
             require_current_views(state);
             require(static_cast<bool>(state.session.redo()), "redo failed");
             require_current_views(state);
+        }},
+        {"replaced runtime data stays until the next frame", [] {
+            Fixture fixture;
+            auto& state = fixture.state;
+            std::vector<std::weak_ptr<const marrow::runtime::SkeletonData>> versions;
+            const auto replaced = [&](bool done, const char* message) {
+                require(done, message);
+                require(versions.back().lock() != state.load_result.skeleton_data,
+                        "the edit replaced nothing");
+                versions.push_back(state.load_result.skeleton_data);
+            };
+            EditorSessionShellBinding::keep_replaced_runtime(state.session, true);
+            versions.push_back(state.load_result.skeleton_data);
+
+            auto edit = state.session.begin_edit({EditKind::EditProperty, "Refresh", {}, false});
+            change_project(edit);
+            replaced(static_cast<bool>(edit.refresh_runtime()), "refresh failed");
+            replaced(static_cast<bool>(edit.refresh_runtime()), "second refresh failed");
+            edit.cancel();
+            // What was replaced comes back here.
+            require(versions.front().lock() == state.load_result.skeleton_data, "cancel failed");
+            versions.push_back(state.load_result.skeleton_data);
+            edit = state.session.begin_edit({EditKind::EditProperty, "Commit", {}, false});
+            edit.project()->ik_constraint_edits.front().mix = 0.5;
+            replaced(static_cast<bool>(edit.commit()), "commit failed");
+            replaced(static_cast<bool>(state.session.undo()), "undo failed");
+            replaced(rebuild_project_runtime(&state), "rebuild failed");
+            replaced(static_cast<bool>(EditorSessionShellBinding::adopt_runtime_sources(state.session)),
+                     "reload of the assets failed");
+            for (const auto& version : versions) {
+                require(!version.expired(), "a panel may still read this version");
+            }
+
+            EditorSessionShellBinding::keep_replaced_runtime(state.session, false);
+            const auto kept = std::count_if(versions.begin(), versions.end(), [](const auto& version) {
+                return !version.expired();
+            });
+            require(kept == 1 && !versions.back().expired(), "replaced versions were not freed");
+            replaced(rebuild_project_runtime(&state), "second rebuild failed");
+            require(versions[versions.size() - 2U].expired(), "kept although nothing is drawn");
+        }},
+        {"rig files under other paths than the watched ones are reloaded", [] {
+            Fixture fixture;
+            auto& state = fixture.state;
+            const auto poll = [&] { return poll_runtime_asset_changes(&state); };
+            reset_runtime_asset_watch(&state);
+            require(poll() == RuntimeAssetPollOutcome::Unchanged, "nothing changed");
+            state.runtime_asset_watch_entries.front().path = "linked/player_idle.mskl";
+            require(poll() == RuntimeAssetPollOutcome::Reloaded, "another path was ignored");
+            state.runtime_asset_watch_entries.pop_back();
+            require(poll() == RuntimeAssetPollOutcome::Reloaded, "another file was ignored");
+            require(poll() == RuntimeAssetPollOutcome::Unchanged, "reloaded twice");
         }},
         {"failed open retains runtime views", [] {
             Fixture fixture;

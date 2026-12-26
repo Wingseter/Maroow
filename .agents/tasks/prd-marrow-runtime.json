@@ -6,7 +6,7 @@
     "Treat docs/root1/discription.md as the feature and architecture source of truth unless the active story explicitly updates it.",
     "Keep each milestone small, vertical, and independently verifiable while preserving the documented dependency order: renderer/runtime validation before advanced editor work.",
     "When a milestone changes file formats, update checked-in sample assets and matching operational docs in the same milestone checkpoint.",
-    "Record the focused build, test, benchmark, or inspection commands for each completed milestone checkpoint in AGENTS.md.",
+    "Record the focused build, test, benchmark, or inspection commands for each completed milestone checkpoint in docs/agent-notes/ (validation.md for commands, history/ for results), not in AGENTS.md.",
     "Prefer runtime-verifiable slices over placeholder scaffolding; if a feature cannot be fully validated yet, add the smallest executable test harness that proves the implemented slice.",
     "Bug-fix stories must include a regression test that would have caught the original defect, added to marrow_fixture_smoke or a dedicated test target.",
     "New GUI and agent capabilities must share UI-free authoring operations and preserve the existing C ABI and agent request/response contracts."

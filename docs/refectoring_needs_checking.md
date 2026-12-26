@@ -57,7 +57,10 @@
 
 실행 계획·RED/GREEN·변이 검증·증적: `docs/superpowers/plans/2026-09-12-project-subsystem-split.md`.
 
-**아직 미착수:** AGENTS 역사 기록 분리.
+**문서 정리 — AGENTS 역사 기록 분리: 완료 (2026-12-25).**
+
+- 약 750KB였던 `AGENTS.md`를 한 쪽짜리 진입 문서로 줄이고, 본문은 `docs/agent-notes/`로 옮겼다. 검증 명령, 코드 사실, 프레임 스모크, 검증 교훈, git/worktree, 알려진 한계를 주제별 파일로 나눴고 스토리별 결과는 `history/MAR-NNN.md`에 둔다.
+- 이후 마일스톤 결과도 `docs/agent-notes/`에 기록하도록 PRD quality gate를 바꿔 다시 누적되지 않게 했다.
 
 이번 검증은 macOS 로컬 빌드/headless, 격리 TCP peer, 실제 MCP 서버 프로세스와 CTest를 대상으로 한다. 실제 C++ 에디터에 대한 Python mutation E2E, Windows/Linux 실행, display/GPU/portable qualification 완료를 의미하지 않는다. 구현 작업 당시 기존 dirty 변경을 보존했다.
 

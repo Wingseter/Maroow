@@ -669,12 +669,9 @@ bool validate_project_for_save(const ProjectData& project, ProjectSaveError* err
                 "transform constraint edits require a name, source bone, and targets";
             return false;
         }
-        if (edit.rotate_mix < 0.0 || edit.rotate_mix > 1.0 ||
-            edit.translate_mix < 0.0 || edit.translate_mix > 1.0 ||
-            edit.scale_mix < 0.0 || edit.scale_mix > 1.0 ||
-            edit.shear_mix < 0.0 || edit.shear_mix > 1.0) {
-            error_out->message =
-                "transform constraint edit mix values must stay within [0, 1]";
+        if (!std::isfinite(edit.rotate_mix) || !std::isfinite(edit.translate_mix) ||
+            !std::isfinite(edit.scale_mix) || !std::isfinite(edit.shear_mix)) {
+            error_out->message = "transform constraint edit mix values must be finite";
             return false;
         }
         if (std::find(seen_transform_names.begin(), seen_transform_names.end(), edit.name) !=
