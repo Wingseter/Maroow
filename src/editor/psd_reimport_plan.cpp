@@ -13,8 +13,8 @@ namespace {
 /**
  * @brief Escapes one identity token, matching MAR-186's scheme exactly.
  *
- * Escaping here is NOT defensive. `AGENTS.md` records that a collision needs a
- * token whose neighbours are unconstrained, and that MAR-186 could construct one
+ * Escaping here is NOT defensive. `docs/agent-notes/code-facts.md` records that a
+ * collision needs a token whose neighbours are unconstrained, and that MAR-186 could construct one
  * in exactly one family because everywhere else the arity was fixed or the tokens
  * were closed enums. Here EVERY token is a free Photoshop string and the arity is
  * variable -- a layer at depth 1 and a layer at depth 2 build 2-token and 3-token

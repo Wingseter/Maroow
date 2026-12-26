@@ -5812,8 +5812,8 @@ bool validate_mar190_reimport_review(const std::filesystem::path& scratch) {
     // curve, constraint, inherit or editor overlay fails it without anyone having
     // to have thought of that field.
     //
-    // Both strings are produced IN MEMORY from live `ProjectData`. `AGENTS.md`:
-    // `serialize_project` is not bit-exact for doubles needing 17 significant
+    // Both strings are produced IN MEMORY from live `ProjectData`. Per
+    // `docs/agent-notes/code-facts.md`, `serialize_project` is not bit-exact for doubles needing 17 significant
     // digits, so a file round trip would drift under the comparison.
     {
         mar189::Scenario scenario;

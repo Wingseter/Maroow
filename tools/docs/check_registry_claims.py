@@ -39,7 +39,11 @@ spec = REGISTRY.read_text(encoding="utf-8")
 EXPECTED = len(re.findall(r'^    \{"', spec, re.M))
 assert EXPECTED > 0, "registry census matched nothing -- the shape changed, fix the gate"
 
-DOCS = ["AGENTS.md", "docs/root1/editing-gap-analysis.md",
+# docs/agent-notes/history/ is deliberately absent: those files are per-milestone
+# measurements, so every total in them is historical by location.
+DOCS = ["AGENTS.md", "docs/agent-notes/validation.md",
+        "docs/agent-notes/verification-lessons.md",
+        "docs/root1/editing-gap-analysis.md",
         "docs/root1/discription.md", "docs/root1/refector.md"]
 
 # --- (1) present-tense totals must equal the oracle -------------------------
@@ -54,14 +58,18 @@ PRESENT = [
 # clause that matters: it converts "this literal happens to be absent" into "this
 # literal is ASSERTED absent", so a newly introduced stale claim trips the pin even
 # when it carries no present-tense marker clause (1) would recognise.  Measured, not
-# assumed; all eight document/literal pairs are covered.
+# assumed; every document/literal pair is covered.
 #
-# AGENTS.md's counts include the methodology entries' own QUOTATIONS of these
+# verification-lessons.md's counts are the methodology entries' own QUOTATIONS of these
 # literals -- an entry about stale-claim hazards necessarily contains stale claims.
 # Editing those entries therefore trips this pin on purpose, forcing a re-measure.
 PINNED = {
-    ("AGENTS.md",                             "64 ops"):         5,
-    ("AGENTS.md",                             "64-operation"):   3,
+    ("AGENTS.md",                             "64 ops"):         0,
+    ("AGENTS.md",                             "64-operation"):   0,
+    ("docs/agent-notes/validation.md",        "64 ops"):         0,
+    ("docs/agent-notes/validation.md",        "64-operation"):   0,
+    ("docs/agent-notes/verification-lessons.md", "64 ops"):      3,
+    ("docs/agent-notes/verification-lessons.md", "64-operation"): 1,
     ("docs/root1/editing-gap-analysis.md",    "64 ops"):         2,
     ("docs/root1/editing-gap-analysis.md",    "64-operation"):   0,
     ("docs/root1/discription.md",             "64 ops"):         0,

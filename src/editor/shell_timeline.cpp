@@ -1501,7 +1501,7 @@ void draw_slot_attachment_timeline_editor(
  *
  * Modelled on `draw_slot_attachment_timeline_editor` -- the closest sibling,
  * being stepped, discrete and easing-free -- with two deliberate differences,
- * both required by `AGENTS.md`'s Headless Frame Smoke Notes so that a real
+ * both required by `docs/agent-notes/frame-smoke.md` so that a real
  * mouse can find the `Mode` combo:
  *
  *  - **No `BeginChild`.** A widget inside a child belongs to the CHILD window,

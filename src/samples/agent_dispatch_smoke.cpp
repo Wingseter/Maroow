@@ -3204,7 +3204,7 @@ int main(int argc, char** argv) {
 
     // MAR-179: the three runtime-backed IK fields the handler never read. The
     // dry run and the live delta must be identical apart from "dry_run" --
-    // AGENTS.md records that invariant for the other three constraint families,
+    // docs/agent-notes/history/MAR-179.md records that invariant for the other three constraint families,
     // and edit_ik_constraint was the one that did not hold it (it returned no
     // scene_delta at all on the live path).
     const DispatchObservation ik_parameters_dry_run = harness.invoke(

@@ -354,14 +354,14 @@ signed/exact-zero 및 deterministic uniform scale ratio, visible-grid integer mu
 unknown nested-field 보존, save/reload와 runtime-document 동등성을 확인했다. Shell smoke는
 project-only toggle, coalesced numeric drag, reflected parent 앞 world-target snap, translate/rotate/scale,
 gesture 중 Alt/Cmd·Ctrl 전환, 한 undo와 cancel 복원을 검증했다. Default build와 CTest 20/20을
-통과했으며 display/Release와 compatibility gate 결과는 `AGENTS.md`의 MAR-165 checkpoint를 따른다.
+통과했으며 display/Release와 compatibility gate 결과는 `docs/agent-notes/history/MAR-165.md`를 따른다.
 MAR-166 checkpoint는 shared world grid와 default-off magnetic boolean, fixed inclusive 8px resolver,
 magnetic-before-grid 및 full stable identity tie-break를 UI-free kernel에서 검증했다. Shell smoke는
 pressed-vertex group anchor, selected exclusion, cross-slot/positive-alpha/live-canvas 후보, 같은 gesture의
 zoom 재투영과 offscreen-to-onscreen 진입, weighted/linked immediate-parent target, live Alt/Cmd·Ctrl,
 transient guide, one-undo/undo-redo, no-op/return-to-start/cancel을 검증했다. Project smoke는 MAR-165
 형태의 누락 필드 default false, strict bool, unknown 보존, filesystem save/reload와 runtime-export
-동등성을 확인했다. 전체 gate와 Windows qualification 비부여는 `AGENTS.md`의 MAR-166 checkpoint를 따른다.
+동등성을 확인했다. 전체 gate와 Windows qualification 비부여는 `docs/agent-notes/history/MAR-166.md`를 따른다.
 MAR-167 checkpoint는 effective runtime animation에서 Bone R/T/S/shear와 Slot light RGBA의
 한 focused parent track을 UI-free scalar projection으로 만들고 같은 `TimelineKeyRef`, selection,
 `active_key`, focused track과 playhead를 dopesheet와 공유한다. Component visibility, Fit, wheel time
@@ -370,7 +370,7 @@ dirty/history/revision과 56-operation Agent/MCP surface를 바꾸지 않는다.
 실제 outgoing easing과 서로 다른 marker로 표시하고 parent key 하나의 easing을 X/Y 또는 RGBA가
 공유한다. FFD와 discrete lane은 fail-closed empty state다. MAR-168은 4px dead zone 이후 축을 고정하는 point drag로 세로는 active scalar component 값만, 가로는 parent key 전체 시간을 편집하며 frame snap·neighbour clamp·stable identity·explicit duration auto-grow를 dopesheet와 공유한다. MAR-169는 active key outgoing segment의 공용 Bezier handle을 그려 drag하고, X는 `[0,1]`로 clamp, finite Y overshoot는 허용하며 Linear/Stepped는 같은 transaction 안에서 Cubic으로 변환한다.
 Canonical `player_idle` effective animation은 valid arm_l Rotate overlay를 포함해 7 parent track/14
-scalar series다. 전체 gate와 platform qualification 비부여는 `AGENTS.md`의 MAR-167 checkpoint를 따른다.
+scalar series다. 전체 gate와 platform qualification 비부여는 `docs/agent-notes/history/MAR-167.md`를 따른다.
 
 #### 뷰포트 직접 조작
 

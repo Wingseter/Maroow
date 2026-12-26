@@ -3,7 +3,8 @@
 Tooling for the inversion methodology this repository's stories use: apply a
 deliberate defect to a source file, rebuild, confirm a named case *fails*, then
 restore and rebuild. A case that never fails under the mutation it names is not
-evidence, and `AGENTS.md`'s H1-H4 record how easily such a run lies.
+evidence, and H1-H4 in `docs/agent-notes/verification-lessons.md` record how easily
+such a run lies.
 
 These scripts exist because **the guards they implement were learned the hard
 way, and a guard that lives only in one agent's scratch directory is not a
@@ -87,7 +88,8 @@ thing it guards against and watch it fire; "the code is present" is not the chec
 The generator is `Unix Makefiles` with GNU Make 3.81, whose one-second mtime
 granularity means a `touch`ed source and the object written by the immediately
 preceding build can share a second — so the rebuild is skipped. Deleting the
-object removes the comparison from the question. See `AGENTS.md` H1.
+object removes the comparison from the question. See H1 in
+`docs/agent-notes/verification-lessons.md`.
 
 ## Usage
 

@@ -19,7 +19,8 @@ namespace marrow::editor {
  * it, and the failpoint seam is keyed on it, so a step that exists cannot be
  * absent from the sweep that has to cover "an injected failure after every
  * commit step". A `static_assert` against a hand-maintained count was rejected:
- * `AGENTS.md` records that shape as a proven tautology that catches nothing.
+ * `docs/agent-notes/known-limitations.md` (L-D1) records that shape as a proven
+ * tautology that catches nothing.
  *
  * It lives in the PUBLIC header rather than beside the test seam, because it is
  * the element type of `PsdReimportCommitResult::steps_executed`. A caller that

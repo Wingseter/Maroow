@@ -1,6 +1,6 @@
 #!/bin/bash
 # rebuild.sh <build-dir> [object-relative-path...]
-# Delete objects, then build. Never `touch` (AGENTS.md H1).
+# Delete objects, then build. Never `touch` (H1 in docs/agent-notes/verification-lessons.md).
 #
 # With NO object paths, deletes every object under <build-dir>/CMakeFiles. That is
 # the case `invert.sh` uses, and before MAR-188 it deleted NOTHING: the `for` loop

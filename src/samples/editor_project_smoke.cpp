@@ -284,8 +284,8 @@ void print_summary(const marrow::editor::ProjectLoadResult& result, const std::f
  * produced. An earlier fix keyed it on `--create`, which is a property of the
  * invocation rather than of the file, so it repaired only that one symptom:
  * every other project lacking an authored overlay block still failed, including
- * `assets/fixtures/atlas_pack_smoke/atlas_pack_project.marrow`, which AGENTS.md
- * documents as a validation command. A smoke pointed at an arbitrary project
+ * `assets/fixtures/atlas_pack_smoke/atlas_pack_project.marrow`, which
+ * `docs/agent-notes/validation.md` documents as a validation command. A smoke pointed at an arbitrary project
  * must not demand one fixture's authored state from it.
  *
  * Both branches assert something real, so this cannot degrade into a gate that
@@ -17981,7 +17981,8 @@ bool validate_mar187_problems_view(
     // its falsifiability comes from a named inversion (a `const_cast` in the
     // refresh path that seeks the preview), never from a first-run failure.
     //
-    // The seven-value snapshot is the half AGENTS.md's H4 is about. Every one of
+    // The seven-value snapshot is the half H4 is about
+    // (docs/agent-notes/verification-lessons.md). Every one of
     // those values CAN move -- `project_revision` on any edit, `preview_revision`
     // on any seek -- so this is not a case reading state a passing run leaves at
     // its default.
@@ -19436,7 +19437,7 @@ bool validate_mar187_safe_fixes(
         // So this arm asserts the property that IS reachable, and is what a user
         // clicking Fix twice actually gets: the second application is REFUSED by
         // name, and the session is untouched. The unreachable branch is recorded
-        // in AGENTS.md rather than dressed up as covered.
+        // in docs/agent-notes/history/MAR-187.md rather than dressed up as covered.
         {
             DiagnosticIssue reused;
             if (!mar187::session_issue(

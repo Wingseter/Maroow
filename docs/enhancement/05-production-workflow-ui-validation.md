@@ -19,7 +19,7 @@ Maroow 에디터를 기능 구현 완료 상태에서 실제 제작자가 오래
 - 에디터 셸은 이미 뷰포트, 타임라인, 계층, 속성, 런타임 애셋, 제약, 프로젝트 패널을 가진 Dear ImGui 도킹 앱이다. 시각 리뉴얼 명세는 7개 패널의 위계 약화, 메뉴/툴바/뷰포트/타임라인에 흩어진 액션, 낮은 타임라인 스캔성, setup/animation/weight-paint 모드의 불명확성, 에이전트 UI 부재, 디자인 시스템 부분 적용을 주요 문제로 지적한다. 근거: `docs/design/maroow-editor-visual-renewal-spec.md`.
 - 프로젝트의 기본 방향은 `Marrow Editor -> .mskl / .matl / .png -> molga-engine Runtime`이며, 에디터 UI는 C++/Dear ImGui, 렌더링은 sokol 기반이다. JSON 런타임 포맷과 `.mbin` 생산 포맷은 이미 문서화되어 있다. 근거: `docs/root1/discription.md`, `docs/root1/format-spec.md`.
 - 검증용 fixture는 `.mskl`, `.mbin`, `.matl`, `.marrow`, Spine import, PSD import, atlas packer까지 확장되어 있다. 특히 `assets/fixtures/player_idle.marrow`는 프로젝트 편집, export, binary 비교, renderer preparation을 잇는 선호 E2E 경로다. 근거: `docs/root1/fixtures.md`.
-- 현재 AGENTS 검증 목록에는 `marrow_editor_shell`, `marrow_project_smoke`, `marrow_renderer_sample`, `marrow_fixture_smoke`, `marrow_inspect`, `marrow_atlas_packer_smoke`, Spine/PSD import smoke가 포함되어 있다. MAR-119 E2E 결과는 편집, 선택, 웨이트 페인트, onion skin, export, undo/redo가 headless smoke와 round-trip export로 검증됨을 보여준다. 근거: `AGENTS.md`.
+- 현재 검증 명령 목록에는 `marrow_editor_shell`, `marrow_project_smoke`, `marrow_renderer_sample`, `marrow_fixture_smoke`, `marrow_inspect`, `marrow_atlas_packer_smoke`, Spine/PSD import smoke가 포함되어 있다. MAR-119 E2E 결과는 편집, 선택, 웨이트 페인트, onion skin, export, undo/redo가 headless smoke와 round-trip export로 검증됨을 보여준다. 근거: `docs/agent-notes/validation.md`, `docs/agent-notes/history/MAR-119.md`.
 
 ## 범위 경계
 

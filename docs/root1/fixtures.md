@@ -49,7 +49,7 @@ These fixtures must prove optional-empty compatibility first: existing runtime f
 
 ### Validated parameter checkpoint commands
 
-These commands are recorded with their 2026-07-16 results in `AGENTS.md`:
+These commands are recorded with their 2026-07-16 results in `docs/agent-notes/history/MAR-122-128.md`:
 
 ```bash
 python3 -m json.tool assets/fixtures/parameter_face_basic.mskl > /dev/null
@@ -287,4 +287,4 @@ Why this is the preferred contributor flow:
 
 - Treat these files as the default parser fixtures unless a later story explicitly expands the format.
 - When the `.matl` format is formalized, update this document in the same change so the fixture-to-spec mapping stays explicit.
-- Keep the MAR-122~128 commands and measured results synchronized with `AGENTS.md` if these fixtures change.
+- If these fixtures change, update the matching commands in `docs/agent-notes/validation.md`.
